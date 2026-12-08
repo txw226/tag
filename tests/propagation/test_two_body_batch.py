@@ -1,5 +1,11 @@
 """Batched two-body propagation: TwoBodyOrbit.propagate_many and the module-level propagate_many."""
 
+import os
+import sys
+import threading
+import time
+from collections.abc import Callable
+
 import numpy as np
 import numpy.typing as npt
 import pytest
@@ -131,3 +137,80 @@ def test_out_that_cannot_be_written_in_place_raises_type_error(make_out) -> None
         TwoBodyOrbit(LEO).propagate_many(DTS, out=make_out((len(DTS), 6)))
     with pytest.raises(TypeError, match="out must be a writable, C-contiguous numpy array of dtype float64"):
         propagate_many([LEO], DTS, out=make_out((1, len(DTS), 6)))
+
+
+def python_progress_during(call: Callable[[], object]) -> float:
+    """How far a pure-Python counter thread gets while ``call`` runs, relative to its unhindered pace.
+
+    The pace is measured over a sleep of the same length, so ~1 means ``call`` released the GIL for
+    its whole duration and ~0 means it held it (the counter can then only run in the few
+    switch-interval slices before the call starts).
+    """
+    count = 0
+    stop = threading.Event()
+
+    def counter() -> None:
+        nonlocal count
+        while not stop.is_set():
+            count += 1
+
+    thread = threading.Thread(target=counter, daemon=True)
+    thread.start()
+    try:
+        while count == 0:
+            time.sleep(0.001)
+        start, t0 = count, time.perf_counter()
+        call()
+        during, elapsed = count - start, time.perf_counter() - t0
+        start, t0 = count, time.perf_counter()
+        time.sleep(elapsed)
+        pace = (count - start) / (time.perf_counter() - t0)
+    finally:
+        stop.set()
+        thread.join()
+    return during / (pace * elapsed)
+
+
+# Each batch takes roughly 50-100 ms, long enough to dwarf the 5 ms switch interval. The outputs are
+# preallocated (and so already paged in) because allocating them happens with the GIL held.
+_GIL_DTS = np.linspace(-1e6, 1e6, 600_000)
+
+
+def _orbit_batch() -> Callable[[], object]:
+    orbit, out = TwoBodyOrbit(MOLNIYA), np.zeros((len(_GIL_DTS), 6))
+    return lambda: orbit.propagate_many(_GIL_DTS, out=out)
+
+
+def _grid_batch() -> Callable[[], object]:
+    rvs, out = np.array([LEO, MOLNIYA, GEO]), np.zeros((3, len(_GIL_DTS) // 3, 6))
+    return lambda: propagate_many(rvs, _GIL_DTS[::3], out=out)
+
+
+def _stm_batch() -> Callable[[], object]:
+    dts = _GIL_DTS[::2]
+    orbit, out, stm_out = TwoBodyOrbit(MOLNIYA), np.zeros((len(dts), 6)), np.zeros((len(dts), 6, 6))
+    return lambda: orbit.propagate_many_with_stm(dts, out=out, stm_out=stm_out)
+
+
+_GIL_BATCHES = {
+    "orbit.propagate_many": _orbit_batch,
+    "propagate_many": _grid_batch,
+    "orbit.propagate_many_with_stm": _stm_batch,
+}
+
+
+@pytest.mark.skipif(not getattr(sys, "_is_gil_enabled", lambda: True)(), reason="free-threaded build has no GIL")
+@pytest.mark.skipif((os.cpu_count() or 1) < 2, reason="needs a second core to run Python during the batch")
+@pytest.mark.parametrize("make_batch", _GIL_BATCHES.values(), ids=_GIL_BATCHES.keys())
+def test_batched_calls_release_the_gil(make_batch: Callable[[], Callable[[], object]]) -> None:
+    batch = make_batch()
+    batch()  # warm up caches and the allocator
+    # Released: typically 0.8-1.0, but a cold first measurement in a fresh process can dip to ~0.3.
+    # Held: at most ~0.2 (the GIL-held input copy plus a few switch-interval slices). Best of three
+    # attempts keeps the released case far above the bar without letting a held one reach it.
+    best = 0.0
+    for _ in range(3):
+        best = max(best, python_progress_during(batch))
+        if best > 0.5:
+            break
+    assert best > 0.5
