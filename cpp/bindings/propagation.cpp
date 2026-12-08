@@ -437,8 +437,10 @@ NB_MODULE(_propagation, m) {
           orbits.emplace_back(rv, mu);
         }
         auto [result, states] = output_array(out, {orbits.size(), times.size(), 6});
-        nb::gil_scoped_release release;
-        tp::propagate_grid(orbits, times, states);
+        {
+          nb::gil_scoped_release release;
+          tp::propagate_grid(orbits, times, states);
+        }
         return result;
       },
       "rvs"_a, "dts"_a, "mu"_a = tp::earth_mu, "out"_a = nb::none(),
@@ -504,8 +506,10 @@ NB_MODULE(_propagation, m) {
           [](const tp::TwoBodyOrbit &orbit, nb::handle dts_like, nb::handle out) {
             const std::vector<double> times = checked_times(dts_like);
             auto [result, states] = output_array(out, {times.size(), 6});
-            nb::gil_scoped_release release;
-            orbit.propagate(times, states);
+            {
+              nb::gil_scoped_release release;
+              orbit.propagate(times, states);
+            }
             return result;
           },
           nb::sig("def propagate_many(self, dts: " ARRAY_LIKE ", out: " FLOAT_ARRAY " | None = None) -> " FLOAT_ARRAY),

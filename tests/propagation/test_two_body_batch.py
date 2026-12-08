@@ -172,7 +172,7 @@ def python_progress_during(call: Callable[[], object]) -> float:
 
 
 # Each batch takes roughly 50-100 ms, long enough to dwarf the 5 ms switch interval. The outputs are
-# preallocated (and so already paged in) because allocating them happens with the GIL held.
+# preallocated because allocating them happens with the GIL held; the test's warm-up call pages them in.
 _GIL_DTS = np.linspace(-1e6, 1e6, 600_000)
 
 
@@ -200,7 +200,7 @@ _GIL_BATCHES = {
 
 
 @pytest.mark.skipif(not getattr(sys, "_is_gil_enabled", lambda: True)(), reason="free-threaded build has no GIL")
-@pytest.mark.skipif((os.cpu_count() or 1) < 2, reason="needs a second core to run Python during the batch")
+@pytest.mark.skipif((os.process_cpu_count() or 1) < 2, reason="needs a second core to run Python during the batch")
 @pytest.mark.parametrize("make_batch", _GIL_BATCHES.values(), ids=_GIL_BATCHES.keys())
 def test_batched_calls_release_the_gil(make_batch: Callable[[], Callable[[], object]]) -> None:
     batch = make_batch()
