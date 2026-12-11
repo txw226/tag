@@ -60,7 +60,7 @@ def covariance_to_ric(chief: ArrayLike, covariances: ArrayLike) -> F64:
 
     For 6 x 6, B is block-diagonal (the basis for position and again for velocity), so the velocity components
     are ECI velocity re-expressed in RIC axes, not rates in the rotating frame: this rotates components only
-    (`state_to_ric` gives the rotating-frame rates for states). ``covariances`` (n, n) or (N, n, n) broadcasts
+    (`eci_to_ric` gives the rotating-frame rates for states). ``covariances`` (n, n) or (N, n, n) broadcasts
     against ``chief`` (6,) or (N, 6).
     """
     p = np.asarray(covariances, dtype=np.float64)
@@ -81,19 +81,19 @@ def _rates(chief: F64) -> F64:
     return np.stack([np.zeros_like(w), np.zeros_like(w), w], axis=-1)
 
 
-def state_to_ric(chief: ArrayLike, states: ArrayLike) -> F64:
+def eci_to_ric(chief: ArrayLike, eci: ArrayLike) -> F64:
     """Full ECI states relative to the chief as RIC states [ρ, ρ̇], seen from the rotating RIC frame.
 
     Returns (6,) or (N, 6): ρ = B (r − r_c) and ρ̇ = B (v − v_c) − ω × ρ, with B the chief's RIC basis (`ric_basis`) and
     ω = (r_c × v_c) / |r_c|², in RIC axes (0, 0, |r_c × v_c| / |r_c|²), the frame's angular velocity. So a satellite
     co-rotating with the chief, such as one on the same circular orbit offset only in phase, has ρ̇ = 0.
-    ``states`` (6,) or (N, 6) broadcasts against ``chief`` (6,) or (N, 6) as in `ric_relative_position`; a NaN
-    chief row gives a NaN row. `state_from_ric` is the inverse.
+    ``eci`` (6,) or (N, 6) broadcasts against ``chief`` (6,) or (N, 6) as in `ric_relative_position`; a NaN
+    chief row gives a NaN row. `ric_to_eci` is the inverse.
     """
     c = np.asarray(chief, dtype=np.float64)
-    s = np.asarray(states, dtype=np.float64)
+    s = np.asarray(eci, dtype=np.float64)
     if s.shape[-1:] != (6,):
-        raise ValueError(f"states must be (6,) or (N, 6), got shape {s.shape}")
+        raise ValueError(f"eci must be (6,) or (N, 6), got shape {s.shape}")
     b = ric_basis(c)
     d = s - c
     rho = np.einsum("...ij,...j->...i", b, d[..., :3])
@@ -101,15 +101,15 @@ def state_to_ric(chief: ArrayLike, states: ArrayLike) -> F64:
     return np.concatenate([rho, rho_dot], axis=-1)
 
 
-def state_from_ric(chief: ArrayLike, ric_states: ArrayLike) -> F64:
-    """RIC states [ρ, ρ̇] about the chief back to full ECI states, the inverse of `state_to_ric`.
+def ric_to_eci(chief: ArrayLike, ric: ArrayLike) -> F64:
+    """RIC states [ρ, ρ̇] about the chief back to full ECI states, the inverse of `eci_to_ric`.
 
-    r = r_c + Bᵀ ρ and v = v_c + Bᵀ (ρ̇ + ω × ρ). Shapes broadcast as in `state_to_ric`.
+    r = r_c + Bᵀ ρ and v = v_c + Bᵀ (ρ̇ + ω × ρ). Shapes broadcast as in `eci_to_ric`.
     """
     c = np.asarray(chief, dtype=np.float64)
-    s = np.asarray(ric_states, dtype=np.float64)
+    s = np.asarray(ric, dtype=np.float64)
     if s.shape[-1:] != (6,):
-        raise ValueError(f"ric_states must be (6,) or (N, 6), got shape {s.shape}")
+        raise ValueError(f"ric must be (6,) or (N, 6), got shape {s.shape}")
     b = ric_basis(c)
     rho, rho_dot = s[..., :3], s[..., 3:]
     dr = np.einsum("...ji,...j->...i", b, rho)

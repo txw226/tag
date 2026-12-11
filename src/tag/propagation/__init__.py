@@ -37,10 +37,10 @@ from tag.propagation.ephemeris import Ephemeris, Satellite
 from tag.propagation.geometry import inter_satellite_range, sun_angle
 from tag.propagation.ric import (
     covariance_to_ric,
+    eci_to_ric,
     ric_basis,
     ric_relative_position,
-    state_from_ric,
-    state_to_ric,
+    ric_to_eci,
     vector_from_ric,
     vector_to_ric,
 )
@@ -74,6 +74,7 @@ __all__ = [
     "cartesian_to_keplerian",
     "covariance_to_ric",
     "eccentric_anomaly",
+    "eci_to_ric",
     "equinoctial_to_cartesian",
     "inter_satellite_range",
     "keplerian_to_cartesian",
@@ -82,8 +83,7 @@ __all__ = [
     "propagate_many",
     "ric_basis",
     "ric_relative_position",
-    "state_from_ric",
-    "state_to_ric",
+    "ric_to_eci",
     "sun_angle",
     "sun_direction",
     "vector_from_ric",

@@ -8,10 +8,10 @@ from tag.propagation import (
     EARTH_MU,
     TwoBodyOrbit,
     covariance_to_ric,
+    eci_to_ric,
     ric_basis,
     ric_relative_position,
-    state_from_ric,
-    state_to_ric,
+    ric_to_eci,
     vector_from_ric,
     vector_to_ric,
 )
@@ -158,7 +158,7 @@ def test_covariance_must_be_3x3_or_6x6(shape: tuple[int, ...]) -> None:
 
 
 def test_chief_own_ric_state_is_zero() -> None:
-    np.testing.assert_array_equal(state_to_ric(CHIEF, CHIEF), np.zeros(6))
+    np.testing.assert_array_equal(eci_to_ric(CHIEF, CHIEF), np.zeros(6))
 
 
 def _deputies(chiefs: np.ndarray, seed: int) -> np.ndarray:
@@ -172,10 +172,10 @@ def _deputies(chiefs: np.ndarray, seed: int) -> np.ndarray:
 
 def test_eci_to_ric_and_back_round_trips() -> None:
     deputy = _deputies(CHIEF, seed=3)
-    np.testing.assert_allclose(state_from_ric(CHIEF, state_to_ric(CHIEF, deputy)), deputy, rtol=1e-15, atol=1e-11)
+    np.testing.assert_allclose(ric_to_eci(CHIEF, eci_to_ric(CHIEF, deputy)), deputy, rtol=1e-15, atol=1e-11)
     chiefs = _chief_ephemeris()
     deputies = _deputies(chiefs, seed=4)
-    np.testing.assert_allclose(state_from_ric(chiefs, state_to_ric(chiefs, deputies)), deputies, rtol=1e-15, atol=1e-11)
+    np.testing.assert_allclose(ric_to_eci(chiefs, eci_to_ric(chiefs, deputies)), deputies, rtol=1e-15, atol=1e-11)
 
 
 def _circular_chief() -> np.ndarray:
@@ -190,7 +190,7 @@ def test_phase_offset_deputy_on_a_circular_orbit_is_stationary_in_ric() -> None:
     chief = TwoBodyOrbit(_circular_chief())
     deputy = TwoBodyOrbit(chief.propagate(60.0))
     ts = np.linspace(0.0, 6000.0, 11)
-    rel = state_to_ric(chief.propagate_many(ts), deputy.propagate_many(ts))
+    rel = eci_to_ric(chief.propagate_many(ts), deputy.propagate_many(ts))
     np.testing.assert_allclose(rel[:, 3:], 0.0, atol=1e-12)  # km/s
     np.testing.assert_allclose(rel[:, :3], np.broadcast_to(rel[0, :3], (11, 3)), atol=1e-8)  # km
     assert rel[0, 1] > 400.0  # ahead in-track, about 60 s x 7.5 km/s
@@ -201,7 +201,7 @@ def test_radial_offset_with_the_chief_angular_rate_has_zero_ric_velocity() -> No
     chief = _circular_chief()
     scale = (7000.0 + 2.0) / 7000.0  # 2 km higher, moving at the chief's angular rate
     deputy = np.concatenate([chief[:3] * scale, chief[3:] * scale])
-    np.testing.assert_allclose(state_to_ric(chief, deputy), [2.0, 0, 0, 0, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(eci_to_ric(chief, deputy), [2.0, 0, 0, 0, 0, 0], atol=1e-12)
 
 
 def test_ric_velocity_is_the_time_derivative_of_ric_position() -> None:
@@ -210,9 +210,9 @@ def test_ric_velocity_is_the_time_derivative_of_ric_position() -> None:
     deputy = TwoBodyOrbit(_deputies(CHIEF, seed=5))
     h = 0.5
     for t in [0.0, 3000.0, 17000.0]:
-        rho = [state_to_ric(chief.propagate(t + d), deputy.propagate(t + d))[:3] for d in (-h, h)]
+        rho = [eci_to_ric(chief.propagate(t + d), deputy.propagate(t + d))[:3] for d in (-h, h)]
         rate = (rho[1] - rho[0]) / (2 * h)
-        np.testing.assert_allclose(state_to_ric(chief.propagate(t), deputy.propagate(t))[3:], rate, atol=1e-9)
+        np.testing.assert_allclose(eci_to_ric(chief.propagate(t), deputy.propagate(t))[3:], rate, atol=1e-9)
 
 
 def test_ric_velocity_differs_from_rotated_eci_velocity_by_minus_omega_cross_rho() -> None:
@@ -220,10 +220,10 @@ def test_ric_velocity_differs_from_rotated_eci_velocity_by_minus_omega_cross_rho
     # with the same ECI velocity has omega x rho = -omega R, so its RIC velocity is +omega along R.
     chief = np.array([7000.0, 0.0, 0.0, 0.0, 7.5, 0.0])
     deputy = chief + [0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
-    np.testing.assert_allclose(state_to_ric(chief, deputy), [0, 1, 0, 7.5 / 7000.0, 0, 0], atol=1e-15)
+    np.testing.assert_allclose(eci_to_ric(chief, deputy), [0, 1, 0, 7.5 / 7000.0, 0, 0], atol=1e-15)
     # The general eccentric case: omega = (r x v) / |r|^2 taken from ECI and rotated into RIC.
     deputy = _deputies(CHIEF, seed=6)
-    rel = state_to_ric(CHIEF, deputy)
+    rel = eci_to_ric(CHIEF, deputy)
     omega = vector_to_ric(CHIEF, np.cross(CHIEF[:3], CHIEF[3:]) / (CHIEF[:3] @ CHIEF[:3]))
     np.testing.assert_allclose(
         rel[3:] - vector_to_ric(CHIEF, deputy[3:] - CHIEF[3:]), -np.cross(omega, rel[:3]), rtol=1e-12, atol=1e-18
@@ -233,25 +233,25 @@ def test_ric_velocity_differs_from_rotated_eci_velocity_by_minus_omega_cross_rho
 def test_batched_full_state_results_equal_per_row_results() -> None:
     chiefs = _chief_ephemeris()
     deputies = _deputies(chiefs, seed=7)
-    rel = state_to_ric(chiefs, deputies)
-    back = state_from_ric(chiefs, rel)
-    one_chief = state_to_ric(CHIEF, deputies)
+    rel = eci_to_ric(chiefs, deputies)
+    back = ric_to_eci(chiefs, rel)
+    one_chief = eci_to_ric(CHIEF, deputies)
     for k in range(7):
-        np.testing.assert_array_equal(rel[k], state_to_ric(chiefs[k], deputies[k]))
-        np.testing.assert_array_equal(back[k], state_from_ric(chiefs[k], rel[k]))
-        np.testing.assert_array_equal(one_chief[k], state_to_ric(CHIEF, deputies[k]))
+        np.testing.assert_array_equal(rel[k], eci_to_ric(chiefs[k], deputies[k]))
+        np.testing.assert_array_equal(back[k], ric_to_eci(chiefs[k], rel[k]))
+        np.testing.assert_array_equal(one_chief[k], eci_to_ric(CHIEF, deputies[k]))
 
 
 def test_nan_chief_row_gives_nan_full_state_rows() -> None:
     chiefs = _chief_ephemeris()
     chiefs[2] = np.nan
     deputies = _deputies(_chief_ephemeris(), seed=8)
-    for out in (state_to_ric(chiefs, deputies), state_from_ric(chiefs, deputies)):
+    for out in (eci_to_ric(chiefs, deputies), ric_to_eci(chiefs, deputies)):
         assert np.isnan(out[2]).all()
         assert np.isfinite(np.delete(out, 2, axis=0)).all()
 
 
-@pytest.mark.parametrize("convert", [state_to_ric, state_from_ric])
+@pytest.mark.parametrize("convert", [eci_to_ric, ric_to_eci])
 def test_full_states_must_have_six_components(convert: Callable[[ArrayLike, ArrayLike], np.ndarray]) -> None:
     with pytest.raises(ValueError, match=r"\(6,\)"):
         convert(CHIEF, CHIEF[:3])
