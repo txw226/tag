@@ -60,7 +60,8 @@ def covariance_to_ric(chief: ArrayLike, covariances: ArrayLike) -> F64:
 
     For 6 x 6, B is block-diagonal (the basis for position and again for velocity), so the velocity components
     are ECI velocity re-expressed in RIC axes, not rates in the rotating frame: this rotates components only
-    (`state_to_ric` gives the rotating-frame rates for states). ``covariances`` (n, n) or (N, n, n) broadcasts against ``chief`` (6,) or (N, 6).
+    (`state_to_ric` gives the rotating-frame rates for states). ``covariances`` (n, n) or (N, n, n) broadcasts
+    against ``chief`` (6,) or (N, 6).
     """
     p = np.asarray(covariances, dtype=np.float64)
     n = p.shape[-1]
@@ -81,9 +82,9 @@ def _rates(chief: F64) -> F64:
 
 
 def state_to_ric(chief: ArrayLike, states: ArrayLike) -> F64:
-    """Full ECI states relative to the chief, as RIC states [ρ, ρ̇] seen from the rotating RIC frame: (6,) or (N, 6).
+    """Full ECI states relative to the chief as RIC states [ρ, ρ̇], seen from the rotating RIC frame.
 
-    ρ = B (r − r_c) and ρ̇ = B (v − v_c) − ω × ρ, with B the chief's RIC basis (`ric_basis`) and
+    Returns (6,) or (N, 6): ρ = B (r − r_c) and ρ̇ = B (v − v_c) − ω × ρ, with B the chief's RIC basis (`ric_basis`) and
     ω = (r_c × v_c) / |r_c|², in RIC axes (0, 0, |r_c × v_c| / |r_c|²), the frame's angular velocity. So a satellite
     co-rotating with the chief, such as one on the same circular orbit offset only in phase, has ρ̇ = 0.
     ``states`` (6,) or (N, 6) broadcasts against ``chief`` (6,) or (N, 6) as in `ric_relative_position`; a NaN

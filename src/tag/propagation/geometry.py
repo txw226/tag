@@ -22,7 +22,8 @@ def sun_angle(observer_r: ArrayLike, target_r: ArrayLike, sun_dir: ArrayLike) ->
     observer's face (the target lies sunward), π at its back. It is not the optical phase angle, which is
     measured at the target (roughly π minus this). The Sun is taken at infinity, so ``sun_dir`` (any length,
     such as `sun_direction`'s output) is the same for both satellites. Coincident observer and target have no
-    line of sight and give NaN, as does a zero-length ``sun_dir``. Computed as atan2(|l x s|, l · s), accurate near 0 and π.
+    line of sight and give NaN, as does a zero-length ``sun_dir``. Computed as atan2(|l x s|, l · s), accurate
+    near 0 and π.
     """
     los = np.asarray(target_r, dtype=np.float64) - np.asarray(observer_r, dtype=np.float64)
     s = np.asarray(sun_dir, dtype=np.float64)
