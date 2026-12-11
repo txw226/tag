@@ -8,7 +8,7 @@ resent in every frame with the fields its ``update`` returns for that grid index
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import plotly.graph_objects as go
@@ -16,6 +16,7 @@ import plotly.graph_objects as go
 from tag.viz._types import F64
 
 STRIPS_HEIGHT = 0.4  # fraction of the figure's height below the 3D scenes when there are strips
+STRIP_X_DOMAIN = (0.08, 0.86)  # the strips' horizontal extent; each strip's legend sits to the right of it
 
 # Fields a moving trace resends per frame, as plotly trace properties (e.g. {"x": [...], "y": [...], "z": [...]}).
 type TraceUpdate = dict[str, Any]
@@ -51,6 +52,14 @@ class _Scene3D:
     points: list[F64] = field(default_factory=list)  # (k, 3) arrays the fixed ranges must contain
 
 
+class StripAxes(NamedTuple):
+    """The trace-side ids a 2D strip's traces go on: ``xaxis``/``yaxis`` (e.g. "x2", "y2") and its own ``legend``."""
+
+    xaxis: str
+    yaxis: str
+    legend: str
+
+
 @dataclass
 class _Strip:
     title: str
@@ -82,16 +91,17 @@ class FigureBuilder:
         """Add a 3D scene (``"scene"``, ``"scene2"``, ...), laid out side by side in the order added."""
         self._scenes[name] = _Scene3D(title, axis_titles)
 
-    def add_strip(self, title: str, y_range: tuple[float, float]) -> tuple[str, str]:
+    def add_strip(self, title: str, y_range: tuple[float, float]) -> StripAxes:
         """Add a 2D time-series strip below the 3D scenes, titled ``title`` on its fixed y range ``y_range``.
 
-        Returns the trace-side axis ids ``(xaxis, yaxis)`` to put on its traces, e.g. ``("x2", "y2")``. Strips are
-        stacked top to bottom in the order added; the x axis is the elapsed time in seconds.
+        Returns the ids to put on its traces: axes, and a legend of its own beside it (the figure's first legend is
+        the satellites'). Strips are stacked top to bottom in the order added; the x axis is the elapsed time in
+        seconds.
         """
         self._strips.append(_Strip(title, y_range))
         n = len(self._strips)
         suffix = "" if n == 1 else str(n)
-        return "x" + suffix, "y" + suffix
+        return StripAxes("x" + suffix, "y" + suffix, f"legend{n + 1}")
 
     def contain(self, scene: str, points: F64) -> None:
         """Make the scene's fixed, equal-span axis ranges contain ``points`` (..., 3); NaN rows are ignored."""
@@ -167,7 +177,7 @@ class FigureBuilder:
             suffix = "" if j == 0 else str(j + 1)
             top = area_top - j * pitch
             xaxis: dict[str, Any] = {
-                "domain": [0.08, 0.98],
+                "domain": list(STRIP_X_DOMAIN),
                 "anchor": "y" + suffix,
                 "range": list(span),
                 "autorange": False,
@@ -183,6 +193,13 @@ class FigureBuilder:
                 "range": list(strip.y_range),
                 "autorange": False,
                 "title": {"text": strip.title},
+            }
+            fig.layout[f"legend{j + 2}"] = {
+                "x": STRIP_X_DOMAIN[1] + 0.01,
+                "xanchor": "left",
+                "y": top,
+                "yanchor": "top",
+                "font": {"size": 11},
             }
 
 

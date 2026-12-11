@@ -22,7 +22,7 @@ from tag.propagation import (
     vector_to_ric,
 )
 from tag.propagation.epoch import calendar_epoch_utc
-from tag.viz._figure import FigureBuilder, TraceUpdate, frame_indices, point_at
+from tag.viz._figure import FigureBuilder, StripAxes, TraceUpdate, frame_indices, point_at
 from tag.viz._types import F64
 
 # Okabe–Ito without yellow (too pale on white), assigned in the order satellites are added, cycling.
@@ -31,6 +31,9 @@ VIRTUAL_CHIEF_COLOR = "#555555"  # neutral dark grey, never a palette colour
 BUBBLE_OPACITY = 0.2  # translucent, so markers inside stay visible
 # Range lines belong to a pair, not one satellite, so they take their own (grey-to-black) colours.
 STAT_COLORS = ("#222222", "#777777", "#444444", "#999999")
+# Line dashes that tell stat lines of one colour apart: a sun-angle line takes its observer's colour and its target's
+# dash; range lines cycle through STAT_COLORS, then through these.
+STAT_DASHES = ("solid", "dash", "dot", "dashdot", "longdash", "longdashdot")
 SUN_COLOR = "#B8860B"  # dark goldenrod: reads as the Sun without matching the palette's orange
 SUN_META = "tag-viz-sun"  # the Sun trace's meta; control_bar.js finds it through layout.meta["tag_viz"]["sun_trace"]
 
@@ -241,17 +244,19 @@ class Scene:
                 label = f"{observer.name}–{target.name}"
                 ranges[key] = label, inter_satellite_range(observer.states[:, :3], target.states[:, :3])
         sun = sun_direction(self.epoch, self.ts)
+        satellites = [sat for sat in self._satellites if not sat.virtual]
         angles = [
             (
                 f"{observer.name}→{target.name}",
                 observer.color,
+                STAT_DASHES[satellites.index(target) % len(STAT_DASHES)],
                 np.degrees(sun_angle(observer.states[:, :3], target.states[:, :3], sun)),
             )
             for observer, target in pairs
         ]
         for label, values in ranges.values():
             builder.add_readout(f"range {label}", [_reading(v, ".3f", " km") for v in values])
-        for label, _, values in angles:
+        for label, _, _, values in angles:
             builder.add_readout(f"sun angle {label}", [_reading(v, ".2f", "°") for v in values])
         if not plots:
             return
@@ -259,12 +264,14 @@ class Scene:
         finite = np.concatenate([values[np.isfinite(values)] for _, values in ranges.values()])
         range_y = (0.0, (1.05 * float(finite.max()) if finite.size else 0.0) or 1.0)
         range_axes = builder.add_strip("range [km]", range_y)
+        n_colors = len(STAT_COLORS)
         for j, (label, values) in enumerate(ranges.values()):
-            builder.add_static(_stat_line(label, elapsed, values, STAT_COLORS[j % len(STAT_COLORS)], range_axes))
+            dash = STAT_DASHES[(j // n_colors) % len(STAT_DASHES)]
+            builder.add_static(_stat_line(label, elapsed, values, STAT_COLORS[j % n_colors], dash, range_axes))
         _add_cursor(builder, elapsed, range_axes, range_y)
         angle_axes = builder.add_strip("sun angle [deg]", (0.0, 180.0))
-        for label, color, values in angles:
-            builder.add_static(_stat_line(label, elapsed, values, color, angle_axes))
+        for label, color, dash, values in angles:
+            builder.add_static(_stat_line(label, elapsed, values, color, dash, angle_axes))
         _add_cursor(builder, elapsed, angle_axes, (0.0, 180.0))
 
     def _add_ric(self, builder: FigureBuilder, chief_name: str, sigma: float, show_sun: bool) -> None:
@@ -408,21 +415,23 @@ def _reading(value: float, spec: str, unit: str) -> str:
     return f"{value:{spec}}{unit}" if np.isfinite(value) else "—"
 
 
-def _stat_line(label: str, elapsed: F64, values: F64, color: str, axes: tuple[str, str]) -> go.Scatter:
+def _stat_line(label: str, elapsed: F64, values: F64, color: str, dash: str, axes: StripAxes) -> go.Scatter:
+    """A stat's full-run line, named ``label`` in its strip's legend."""
     return go.Scatter(
         x=elapsed,
         y=values,
         mode="lines",
         name=label,
-        line={"color": color, "width": 1.5},
-        xaxis=axes[0],
-        yaxis=axes[1],
-        showlegend=False,
+        line={"color": color, "width": 1.5, "dash": dash},
+        xaxis=axes.xaxis,
+        yaxis=axes.yaxis,
+        legend=axes.legend,
+        showlegend=True,
         hovertemplate=f"{label}: %{{y:.3f}}<extra></extra>",
     )
 
 
-def _add_cursor(builder: FigureBuilder, elapsed: F64, axes: tuple[str, str], y_range: tuple[float, float]) -> None:
+def _add_cursor(builder: FigureBuilder, elapsed: F64, axes: StripAxes, y_range: tuple[float, float]) -> None:
     """A vertical line at the current frame's time spanning the strip's fixed y range."""
 
     def update(k: int) -> TraceUpdate:
@@ -433,8 +442,8 @@ def _add_cursor(builder: FigureBuilder, elapsed: F64, axes: tuple[str, str], y_r
             mode="lines",
             name="cursor",
             line={"color": "#888888", "width": 1, "dash": "dot"},
-            xaxis=axes[0],
-            yaxis=axes[1],
+            xaxis=axes.xaxis,
+            yaxis=axes.yaxis,
             showlegend=False,
             hoverinfo="skip",
         ),

@@ -182,3 +182,26 @@ def test_stats_use_truth_when_present_and_the_estimate_otherwise() -> None:
     assert rows["range A–B"][0] == "—"  # the readout shows no value rather than "nan"
     assert rows["sun angle A→B"][0] == "—"
     assert rows["range A–B"][1] == f"{expected[1]:.3f} km"
+
+
+def test_with_three_satellites_every_stat_line_is_named_in_its_strips_own_legend_and_drawn_distinctly() -> None:
+    scene, _ = _scene(20, LEO, MEO, GTO)
+    fig = scene.render()
+    satellite_legends = {t.legend or "legend" for t in fig.data if t.name in "ABC" and t.showlegend is not False}
+    assert satellite_legends
+    for title in (RANGE, SUN_ANGLE):
+        lines = list(_strip_lines(fig, title).values())
+        assert all(t.showlegend for t in lines)
+        (legend,) = {t.legend for t in lines}
+        assert legend is not None and legend not in satellite_legends
+        axis = _strip_axis(fig, title)
+        assert axis is not None
+        bottom, top = fig.layout["yaxis" + axis.removeprefix("y")].domain
+        assert bottom <= fig.layout[legend].y <= top  # beside its strip
+        styles = [(t.line.color, t.line.dash) for t in lines]
+        assert len(set(styles)) == len(styles)
+    assert sorted(_strip_lines(fig, RANGE)) == ["A–B", "A–C", "B–C"]
+    angles = _strip_lines(fig, SUN_ANGLE)
+    assert angles["A→B"].line.color == angles["A→C"].line.color  # the observer's colour
+    assert angles["A→B"].line.dash != angles["A→C"].line.dash  # told apart by the target's dash
+    assert angles["A→C"].line.dash == angles["B→C"].line.dash
