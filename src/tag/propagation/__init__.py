@@ -33,6 +33,7 @@ from tag.propagation._propagation import (
     osculating_to_mean,
     propagate_many,
 )
+from tag.propagation.ephemeris import Ephemeris, Satellite
 from tag.propagation.epoch import sun_direction
 from tag.propagation.ric import covariance_to_ric, ric_basis, ric_relative_position, vector_from_ric, vector_to_ric
 
@@ -56,7 +57,9 @@ __all__ = [
     "KEP_I",
     "KEP_RAAN",
     "AnomalyKind",
+    "Ephemeris",
     "HyperbolicOrbitError",
+    "Satellite",
     "TwoBodyOrbit",
     "cartesian_to_equinoctial",
     "cartesian_to_keplerian",
