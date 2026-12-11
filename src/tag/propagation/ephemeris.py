@@ -34,10 +34,10 @@ class Satellite:
 
 @dataclass(frozen=True, eq=False, init=False)
 class Ephemeris:
-    """A satellite's states on a time grid, with covariances when it is an estimate.
+    """A satellite's ECI states on a time grid, with covariances when it is an estimate.
 
-    ``epoch`` is a calendar epoch, ``ts`` (N,) the offset times in seconds, ``states`` (N, 6) and
-    ``covariances`` (N, 6, 6) or ``None`` (truth has none). An all-NaN state row means "no state at
+    ``epoch`` is a calendar epoch, ``ts`` (N,) the offset times in seconds, ``eci_states`` (N, 6) and
+    ``covariances`` (N, 6, 6, ECI) or ``None`` (truth has none). An all-NaN state row means "no state at
     this time" (an estimate that starts after the truth still fits the shared grid); its covariance row
     is all NaN too. Validated at construction: ``ts`` finite and strictly increasing, shapes matching,
     each state row all finite or all NaN, and a naive ``epoch`` rejected (it's stored in UTC). Every
@@ -46,21 +46,21 @@ class Ephemeris:
 
     epoch: datetime
     ts: npt.NDArray[np.float64]
-    states: npt.NDArray[np.float64]
+    eci_states: npt.NDArray[np.float64]
     covariances: npt.NDArray[np.float64] | None = None
 
     def __init__(
-        self, epoch: datetime, ts: npt.ArrayLike, states: npt.ArrayLike, covariances: npt.ArrayLike | None = None
+        self, epoch: datetime, ts: npt.ArrayLike, eci_states: npt.ArrayLike, covariances: npt.ArrayLike | None = None
     ) -> None:
         # Explicit, so inputs may be any array-like while the fields stay typed as float64 arrays.
         object.__setattr__(self, "epoch", calendar_epoch_utc(epoch))
         object.__setattr__(self, "ts", _read_only_copy(ts))
-        object.__setattr__(self, "states", _read_only_copy(states))
+        object.__setattr__(self, "eci_states", _read_only_copy(eci_states))
         object.__setattr__(self, "covariances", None if covariances is None else _read_only_copy(covariances))
         self._validate()
 
     def _validate(self) -> None:
-        ts, states, covs = self.ts, self.states, self.covariances
+        ts, states, covs = self.ts, self.eci_states, self.covariances
         if ts.ndim != 1:
             raise ValueError(f"ts must be one-dimensional (N,), got shape {ts.shape}")
         if not np.all(np.isfinite(ts)):
@@ -69,7 +69,7 @@ class Ephemeris:
             raise ValueError(f"ts must be strictly increasing, fails at index {int(np.argmax(np.diff(ts) <= 0.0)) + 1}")
         n = ts.shape[0]
         if states.shape != (n, 6):
-            raise ValueError(f"states must have shape ({n}, 6) to match ts, got {states.shape}")
+            raise ValueError(f"eci_states must have shape ({n}, 6) to match ts, got {states.shape}")
         if covs is not None and covs.shape != (n, 6, 6):
             raise ValueError(f"covariances must have shape ({n}, 6, 6) to match ts, got {covs.shape}")
         absent = np.isnan(states).all(axis=1)  # NaN rows: no state at that time

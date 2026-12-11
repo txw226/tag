@@ -33,7 +33,7 @@ def test_ephemeris_from_two_body_orbit_equals_propagate_many_bit_for_bit() -> No
     orbit = TwoBodyOrbit(LEO)
     ts = np.linspace(0.0, 86400.0, 97)
     eph = Ephemeris.from_two_body_orbit(orbit, EPOCH, ts)
-    np.testing.assert_array_equal(eph.states, orbit.propagate_many(ts))
+    np.testing.assert_array_equal(eph.eci_states, orbit.propagate_many(ts))
     np.testing.assert_array_equal(eph.ts, ts)
     assert eph.epoch == EPOCH
     assert eph.covariances is None
@@ -50,13 +50,13 @@ def ephemeris(n: int = 4, *, covariances: bool = False) -> Ephemeris:
 def test_ephemeris_rejects_a_naive_epoch() -> None:
     eph = ephemeris()
     with pytest.raises(ValueError, match="timezone-aware"):
-        Ephemeris(datetime(2026, 12, 11, 12, 0), eph.ts, eph.states)
+        Ephemeris(datetime(2026, 12, 11, 12, 0), eph.ts, eph.eci_states)
 
 
 def test_ephemeris_epoch_in_another_timezone_is_stored_as_the_same_instant_in_utc() -> None:
     eph = ephemeris()
     tokyo = EPOCH.astimezone(timezone(timedelta(hours=9)))
-    moved = Ephemeris(tokyo, eph.ts, eph.states)
+    moved = Ephemeris(tokyo, eph.ts, eph.eci_states)
     assert moved.epoch == EPOCH
     assert moved.epoch.utcoffset() == timedelta(0)
 
@@ -69,10 +69,10 @@ def test_ephemeris_arrays_are_read_only_float64_copies() -> None:
     original = states.copy()
     states[0, 0] = 0.0
     covs[0, 0, 0] = 9.0
-    np.testing.assert_array_equal(eph.states, original)
+    np.testing.assert_array_equal(eph.eci_states, original)
     assert eph.covariances is not None
     assert eph.covariances[0, 0, 0] == 1.0
-    for array in (eph.ts, eph.states, eph.covariances):
+    for array in (eph.ts, eph.eci_states, eph.covariances):
         assert array.dtype == np.float64
         assert not array.flags.writeable
         with pytest.raises(ValueError, match="read-only"):
@@ -82,7 +82,7 @@ def test_ephemeris_arrays_are_read_only_float64_copies() -> None:
 def test_ephemeris_rejects_ts_that_is_not_one_dimensional() -> None:
     eph = ephemeris()
     with pytest.raises(ValueError, match="ts"):
-        Ephemeris(EPOCH, eph.ts.reshape(2, 2), eph.states)
+        Ephemeris(EPOCH, eph.ts.reshape(2, 2), eph.eci_states)
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf])
@@ -91,7 +91,7 @@ def test_ephemeris_rejects_non_finite_ts(bad: float) -> None:
     ts = eph.ts.copy()
     ts[2] = bad
     with pytest.raises(ValueError, match="finite"):
-        Ephemeris(EPOCH, ts, eph.states)
+        Ephemeris(EPOCH, ts, eph.eci_states)
 
 
 @pytest.mark.parametrize("bad", [60.0, 30.0], ids=["repeated", "decreasing"])
@@ -100,44 +100,44 @@ def test_ephemeris_rejects_ts_that_does_not_strictly_increase(bad: float) -> Non
     ts = eph.ts.copy()
     ts[2] = bad  # ts[1] is 60
     with pytest.raises(ValueError, match="strictly increasing"):
-        Ephemeris(EPOCH, ts, eph.states)
+        Ephemeris(EPOCH, ts, eph.eci_states)
 
 
 def test_ephemeris_rejects_states_with_a_row_count_other_than_len_ts() -> None:
     eph = ephemeris()
     with pytest.raises(ValueError, match="states"):
-        Ephemeris(EPOCH, eph.ts, eph.states[:-1])
+        Ephemeris(EPOCH, eph.ts, eph.eci_states[:-1])
 
 
 def test_ephemeris_rejects_states_that_are_not_six_wide() -> None:
     eph = ephemeris()
     with pytest.raises(ValueError, match="states"):
-        Ephemeris(EPOCH, eph.ts, eph.states[:, :3])
+        Ephemeris(EPOCH, eph.ts, eph.eci_states[:, :3])
 
 
 def test_ephemeris_rejects_covariances_of_the_wrong_shape() -> None:
     eph = ephemeris(covariances=True)
     assert eph.covariances is not None
     with pytest.raises(ValueError, match="covariances"):
-        Ephemeris(EPOCH, eph.ts, eph.states, eph.covariances[:, :3, :3])
+        Ephemeris(EPOCH, eph.ts, eph.eci_states, eph.covariances[:, :3, :3])
 
 
 def test_ephemeris_accepts_nan_rows_meaning_no_state_at_that_time() -> None:
     # An estimate that starts after the truth: no state, and no covariance, for the first two times.
     eph = ephemeris(covariances=True)
     assert eph.covariances is not None
-    states, covs = eph.states.copy(), eph.covariances.copy()
+    states, covs = eph.eci_states.copy(), eph.covariances.copy()
     states[:2] = np.nan
     covs[:2] = np.nan
     estimate = Ephemeris(EPOCH, eph.ts, states, covs)
     assert estimate.covariances is not None
-    assert np.isnan(estimate.states[:2]).all() and np.isnan(estimate.covariances[:2]).all()
-    np.testing.assert_array_equal(estimate.states[2:], eph.states[2:])
+    assert np.isnan(estimate.eci_states[:2]).all() and np.isnan(estimate.covariances[:2]).all()
+    np.testing.assert_array_equal(estimate.eci_states[2:], eph.eci_states[2:])
 
 
 def test_ephemeris_rejects_a_state_row_that_is_only_partly_nan() -> None:
     eph = ephemeris()
-    states = eph.states.copy()
+    states = eph.eci_states.copy()
     states[1, 3] = np.nan
     with pytest.raises(ValueError, match="row 1"):
         Ephemeris(EPOCH, eph.ts, states)
@@ -145,7 +145,7 @@ def test_ephemeris_rejects_a_state_row_that_is_only_partly_nan() -> None:
 
 def test_ephemeris_rejects_an_infinite_state() -> None:
     eph = ephemeris()
-    states = eph.states.copy()
+    states = eph.eci_states.copy()
     states[1, 0] = np.inf
     with pytest.raises(ValueError, match="row 1"):
         Ephemeris(EPOCH, eph.ts, states)
@@ -153,7 +153,7 @@ def test_ephemeris_rejects_an_infinite_state() -> None:
 
 def test_ephemeris_rejects_a_covariance_that_is_not_nan_where_the_state_is_nan() -> None:
     eph = ephemeris(covariances=True)
-    states = eph.states.copy()
+    states = eph.eci_states.copy()
     states[1] = np.nan
     with pytest.raises(ValueError, match="covariance row 1"):
         Ephemeris(EPOCH, eph.ts, states, eph.covariances)
@@ -165,4 +165,4 @@ def test_ephemeris_rejects_a_non_finite_covariance_where_the_state_is_finite() -
     covs = eph.covariances.copy()
     covs[1, 2, 2] = np.nan
     with pytest.raises(ValueError, match="covariance row 1"):
-        Ephemeris(EPOCH, eph.ts, eph.states, covs)
+        Ephemeris(EPOCH, eph.ts, eph.eci_states, covs)

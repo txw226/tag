@@ -88,6 +88,9 @@ _Avoid_: Follower, secondary
 Earth-centred inertial: the non-rotating frame centred on the Earth that orbit states, the Sun direction and every non-relative vector are given in (mean equator and equinox of date where it matters).
 _Avoid_: Inertial frame, inertial axes (say ECI)
 
+**ECI state**:
+A satellite's position and velocity in ECI. Say "ECI state" or "RIC state" wherever both frames are in play: "state" on its own is ambiguous there.
+
 **RIC frame**:
 The rectilinear frame centred on the chief with axes R along the chief's position, C along its orbit normal (r × v) and I = C × R completing the triad (along the velocity for a circular orbit).
 _Avoid_: RSW, LVLH, Hill frame, RTN (same or similar frames under other names or axis orders)
