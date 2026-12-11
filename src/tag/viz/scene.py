@@ -32,7 +32,7 @@ BUBBLE_OPACITY = 0.2  # translucent, so markers inside stay visible
 # Range lines belong to a pair, not one satellite, so they take their own (grey-to-black) colours.
 STAT_COLORS = ("#222222", "#777777", "#444444", "#999999")
 SUN_COLOR = "#B8860B"  # dark goldenrod: reads as the Sun without matching the palette's orange
-SUN_META = "tag-viz-sun"  # the Sun trace's meta, which control_bar.js looks up for the page toggle
+SUN_META = "tag-viz-sun"  # the Sun trace's meta; control_bar.js finds it through layout.meta["tag_viz"]["sun_trace"]
 
 # RIC components (R, I, C) in plot order: x = I, y = C, z = R.
 _RIC_AXES = [1, 2, 0]
@@ -308,13 +308,14 @@ class Scene:
                 extent = max(extent, self._add_bubble(builder, scene, sat, frame, sigma))
         # The Sun vector: the Sun's direction in the chief's RIC axes at every time, as long as the farthest relative
         # position (1 km when nothing else is drawn) so it is neither lost nor dominant. The page's Sun toggle finds
-        # it by its meta tag.
+        # it by its meta tag, which the figure's page meta names.
         tips = (extent or 1.0) * vector_to_ric(frame, sun_direction(self.epoch, self.ts))[:, _RIC_AXES]
         builder.contain(scene, tips)
 
         def sun_at(k: int) -> dict[str, list[float]]:
             return {"x": [0.0, tips[k, 0]], "y": [0.0, tips[k, 1]], "z": [0.0, tips[k, 2]]}
 
+        builder.page_meta["sun_trace"] = SUN_META
         builder.add_moving(
             go.Scatter3d(
                 mode="lines",

@@ -73,6 +73,8 @@ class FigureBuilder:
     _scenes: dict[str, _Scene3D] = field(default_factory=dict)
     _readout: list[dict[str, Any]] = field(default_factory=list)
     _strips: list[_Strip] = field(default_factory=list)
+    # Extra entries for layout.meta["tag_viz"], for the page script (e.g. "sun_trace": the Sun trace's meta tag).
+    page_meta: dict[str, Any] = field(default_factory=dict)
 
     def add_scene(
         self, name: str, title: str, axis_titles: tuple[str, str, str] = ("x [km]", "y [km]", "z [km]")
@@ -147,6 +149,7 @@ class FigureBuilder:
                     "utc": utc,
                     "elapsed": [float(self.ts[k] - self.ts[0]) for k in self.frames],
                     "readout": self._readout,
+                    **self.page_meta,
                 }
             },
         )

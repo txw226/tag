@@ -31,8 +31,9 @@
     o.selected = s === 1;
     speed.appendChild(o);
   }
-  // Sun toggle, only when the figure has a Sun vector (a RIC view): the trace is found by its meta tag.
-  const sunIndex = gd.data.findIndex((t) => t.meta === "tag-viz-sun");
+  // Sun toggle, only when the figure has a Sun vector (a RIC view): the trace is found by the meta tag that
+  // meta.sun_trace names.
+  const sunIndex = meta.sun_trace === undefined ? -1 : gd.data.findIndex((t) => t.meta === meta.sun_trace);
   if (sunIndex >= 0) {
     const sun = el("button", { id: "tag-viz-sun-{plot_id}", title: "Show / hide the Sun vector" });
     const sunLabel = () => (sun.textContent = gd.data[sunIndex].visible === false ? "Sun: off" : "Sun: on");

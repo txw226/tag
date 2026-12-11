@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -198,3 +199,11 @@ def test_write_html_takes_the_chief_and_sun_options_and_embeds_the_sun_toggle(tm
     html = path.read_text()
     assert "RIC about vc" in html
     assert '"tag-viz-sun-' in html
+
+
+def test_the_figure_names_the_sun_traces_tag_for_the_page_toggle_which_does_not_hard_code_it() -> None:
+    scene, _, _ = _manoeuvre()
+    fig = scene.render("vc")
+    assert fig.layout.meta["tag_viz"]["sun_trace"] == _sun(fig).meta
+    assert "sun_trace" not in scene.render().layout.meta["tag_viz"]
+    assert f'"{_sun(fig).meta}"' not in files("tag.viz").joinpath("control_bar.js").read_text()
