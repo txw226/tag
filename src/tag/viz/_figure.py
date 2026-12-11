@@ -27,10 +27,11 @@ def frame_indices(n: int, max_frames: int) -> np.ndarray:
 
 
 def point_at(positions: F64) -> Callable[[int], TraceUpdate]:
-    """A moving 3D marker's update: the one point ``positions[k]`` (N, 3) at grid index ``k``."""
+    """A moving 3D marker's update: the one point ``positions[k]`` (N, 3) at grid index ``k``, none on a NaN row."""
 
     def update(k: int) -> TraceUpdate:
-        return {"x": positions[k : k + 1, 0], "y": positions[k : k + 1, 1], "z": positions[k : k + 1, 2]}
+        point = positions[k : k + 1] if np.all(np.isfinite(positions[k])) else positions[:0]
+        return {"x": point[:, 0], "y": point[:, 1], "z": point[:, 2]}
 
     return update
 

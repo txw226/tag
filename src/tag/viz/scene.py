@@ -10,10 +10,10 @@ import numpy as np
 import plotly.graph_objects as go
 from numpy.typing import ArrayLike
 
-from tag.propagation import EARTH_RE, ric_relative_position, sun_direction, vector_to_ric
+from tag.propagation import EARTH_RE, covariance_to_ric, ric_relative_position, sun_direction, vector_to_ric
 from tag.propagation._types import F64
 from tag.propagation.epoch import calendar_epoch_utc
-from tag.viz._figure import FigureBuilder, frame_indices, point_at
+from tag.viz._figure import FigureBuilder, TraceUpdate, frame_indices, point_at
 
 # Okabe–Ito without yellow (too pale on white), assigned in the order satellites are added, cycling.
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9")
@@ -23,9 +23,24 @@ VIRTUAL_CHIEF_COLOR = "#555555"  # neutral dark grey, never a palette colour
 @dataclass(frozen=True)
 class _Satellite:
     name: str
-    truth: F64  # (N, 6) ECI states
+    truth: F64 | None  # (N, 6) ECI states
     color: str
     virtual: bool = False  # a virtual chief: a reference orbit no satellite occupies
+    estimate: F64 | None = None  # (N, 6) ECI states, all-NaN rows where there is no estimate yet
+    covariance: F64 | None = None  # (N, 6, 6), all-NaN rows where the estimate is
+    show_covariance: bool = False
+
+    @property
+    def states(self) -> F64:
+        """The satellite's best-known ECI states: truth when it has one, else its estimate (NaN rows where none)."""
+        states = self.truth if self.truth is not None else self.estimate
+        assert states is not None  # add() requires one of them
+        return states
+
+    def markers(self) -> list[tuple[F64, str]]:
+        """(states, marker symbol) for each marker drawn: truth filled, estimate open."""
+        pairs = [(self.truth, _symbol(True)), (self.estimate, _symbol(False))]
+        return [(states, symbol) for states, symbol in pairs if states is not None]
 
 
 class Scene:
@@ -48,15 +63,47 @@ class Scene:
         self.ts: F64 = ts_arr
         self._satellites: list[_Satellite] = []
 
-    def add(self, name: str, *, truth: ArrayLike, color: str | None = None) -> None:
-        """Add a satellite under a unique ``name`` with its truth ECI states ``truth`` (N, 6).
+    def add(
+        self,
+        name: str,
+        *,
+        truth: ArrayLike | None = None,
+        estimate: ArrayLike | None = None,
+        covariance: ArrayLike | None = None,
+        color: str | None = None,
+        show_covariance: bool = False,
+    ) -> None:
+        """Add a satellite under a unique ``name`` with its truth and/or estimated ECI states, each (N, 6).
 
+        At least one of ``truth`` and ``estimate`` is required. An all-NaN ``estimate`` row means no estimate at that
+        time (e.g. before a filter's first update). ``covariance`` (N, 6, 6) is the estimate's ECI covariance, all NaN
+        exactly where the estimate is; ``show_covariance`` draws its position ellipsoid as a bubble in the RIC view.
         ``color`` is any CSS colour; by default satellites take the palette colours in the order added.
         """
         self._check_new_name(name)
-        truth_arr = self._states("truth", truth)
+        if truth is None and estimate is None:
+            raise ValueError(f"satellite {name!r} needs a truth or estimate")
+        if covariance is not None and estimate is None:
+            raise ValueError(f"satellite {name!r}: a covariance needs an estimate")
+        if show_covariance and covariance is None:
+            raise ValueError(f"satellite {name!r}: show_covariance needs a covariance")
+        truth_arr = None if truth is None else self._states("truth", truth)
+        est_arr = None if estimate is None else self._states("estimate", estimate, allow_nan_rows=True)
+        cov_arr = None
+        if covariance is not None:
+            assert est_arr is not None
+            cov_arr = self._covariance(covariance, missing=np.isnan(est_arr[:, 0]))
         n_colored = sum(not sat.virtual for sat in self._satellites)
-        self._satellites.append(_Satellite(name, truth_arr, color or PALETTE[n_colored % len(PALETTE)]))
+        self._satellites.append(
+            _Satellite(
+                name,
+                truth_arr,
+                color or PALETTE[n_colored % len(PALETTE)],
+                estimate=est_arr,
+                covariance=cov_arr,
+                show_covariance=show_covariance,
+            )
+        )
 
     def add_virtual_chief(self, name: str, states: ArrayLike) -> None:
         """Add a virtual chief: a reference orbit ``states`` (N, 6) that no satellite occupies, for ``render(chief=)``.
@@ -67,22 +114,28 @@ class Scene:
         self._check_new_name(name)
         self._satellites.append(_Satellite(name, self._states("states", states), VIRTUAL_CHIEF_COLOR, virtual=True))
 
-    def render(self, chief: str | None = None, *, show_sun: bool = True, max_frames: int = 1000) -> go.Figure:
+    def render(
+        self, chief: str | None = None, *, sigma: float = 1.0, show_sun: bool = True, max_frames: int = 1000
+    ) -> go.Figure:
         """Render the scene as a plotly figure with one animation frame per shown time.
 
         ``chief`` names a satellite or virtual chief; the figure then adds a RIC view about it beside the inertial one,
         with every other satellite and virtual chief drawn relative to it and a Sun vector from the origin, which
-        ``show_sun`` sets visible or hidden at the start (the page has a toggle).
+        ``show_sun`` sets visible or hidden at the start (the page has a toggle). Satellites added with
+        ``show_covariance=True`` get a translucent covariance bubble there: their estimate's position ellipsoid in the
+        chief's RIC axes, with semi-axes ``sigma`` times the square roots of the covariance's eigenvalues.
 
         Frames are thinned to at most ``max_frames`` (at least 2), always keeping the first and last time; lines keep
         every time in ``ts``. Each frame updates only the moving traces, and axis ranges are fixed from the whole run.
         """
         if chief is not None:
             self._chief(chief)
+        if not (np.isfinite(sigma) and sigma > 0.0):
+            raise ValueError(f"sigma must be positive and finite, got {sigma}")
         builder = FigureBuilder(self.epoch, self.ts, frame_indices(self.ts.size, max_frames))
         self._add_inertial(builder)
         if chief is not None:
-            self._add_ric(builder, chief, show_sun)
+            self._add_ric(builder, chief, sigma, show_sun)
         return builder.build()
 
     def write_html(
@@ -90,6 +143,7 @@ class Scene:
         path: str | PathLike[str],
         chief: str | None = None,
         *,
+        sigma: float = 1.0,
         show_sun: bool = True,
         max_frames: int = 1000,
         include_plotlyjs: bool | Literal["cdn"] = True,
@@ -99,7 +153,7 @@ class Scene:
         Takes ``render``'s options. plotly.js is embedded by default, so the page works offline;
         ``include_plotlyjs="cdn"`` loads it from the CDN instead, for a much smaller file.
         """
-        fig = self.render(chief, show_sun=show_sun, max_frames=max_frames)
+        fig = self.render(chief, sigma=sigma, show_sun=show_sun, max_frames=max_frames)
         fig.write_html(
             path,
             include_plotlyjs=include_plotlyjs,
@@ -115,7 +169,7 @@ class Scene:
         builder.add_static(_equator())
         builder.contain(scene, np.array([[-EARTH_RE] * 3, [EARTH_RE] * 3]))
         for sat in self._satellites:
-            r = sat.truth[:, :3]
+            r = sat.states[:, :3]
             builder.contain(scene, r)
             builder.add_static(
                 go.Scatter3d(
@@ -130,19 +184,10 @@ class Scene:
                     hoverinfo="skip",
                 )
             )
-            builder.add_moving(
-                go.Scatter3d(
-                    mode="markers",
-                    name=sat.name,
-                    legendgroup=sat.name,
-                    showlegend=False,
-                    marker={"color": sat.color, "size": 5},
-                    scene=scene,
-                ),
-                point_at(r),
-            )
+            for states, symbol in sat.markers():
+                builder.add_moving(_marker(sat, scene, symbol), point_at(states[:, :3]))
 
-    def _add_ric(self, builder: FigureBuilder, chief_name: str, show_sun: bool) -> None:
+    def _add_ric(self, builder: FigureBuilder, chief_name: str, sigma: float, show_sun: bool) -> None:
         """The RIC view about the chief: x = I, y = C, z = R, so radial points up."""
         scene = "scene2"
         chief = self._chief(chief_name)
@@ -161,45 +206,43 @@ class Scene:
                 name=chief.name,
                 legendgroup=chief.name,
                 showlegend=False,
-                marker={"color": chief.color, "size": 6},
+                marker={"color": chief.color, "size": 6, "symbol": _symbol(chief.truth is not None)},
                 scene=scene,
             )
         )
+        frame = chief.states  # the chief's truth, else its estimate, defines the RIC axes
         for sat in self._satellites:
-            if sat is chief:
-                continue
-            rel = ric_relative_position(chief.truth, sat.truth[:, :3])[:, _RIC_AXES]
-            builder.contain(scene, rel)
-            extent = max(extent, float(np.linalg.norm(rel, axis=1).max()))
-            builder.add_static(
-                go.Scatter3d(
-                    x=rel[:, 0],
-                    y=rel[:, 1],
-                    z=rel[:, 2],
-                    mode="lines",
-                    name=sat.name,
-                    legendgroup=sat.name,
-                    showlegend=False,
-                    line={"color": sat.color, "width": 2, "dash": "dash" if sat.virtual else "solid"},
-                    scene=scene,
-                    hoverinfo="skip",
+            if sat is not chief:
+                rel = ric_relative_position(frame, sat.states[:, :3])[:, _RIC_AXES]
+                builder.add_static(
+                    go.Scatter3d(
+                        x=rel[:, 0],
+                        y=rel[:, 1],
+                        z=rel[:, 2],
+                        mode="lines",
+                        name=sat.name,
+                        legendgroup=sat.name,
+                        showlegend=False,
+                        line={"color": sat.color, "width": 2, "dash": "dash" if sat.virtual else "solid"},
+                        scene=scene,
+                        hoverinfo="skip",
+                    )
                 )
-            )
-            builder.add_moving(
-                go.Scatter3d(
-                    mode="markers",
-                    name=sat.name,
-                    legendgroup=sat.name,
-                    showlegend=False,
-                    marker={"color": sat.color, "size": 5},
-                    scene=scene,
-                ),
-                point_at(rel),
-            )
+            # Every marker except whichever states define the frame (the chief's own sit at the origin): for a chief
+            # with truth and estimate, its open marker shows the estimate's offset from its truth.
+            for states, symbol in sat.markers():
+                if states is frame:
+                    continue
+                rel_marker = ric_relative_position(frame, states[:, :3])[:, _RIC_AXES]
+                builder.contain(scene, rel_marker)
+                extent = max(extent, _farthest(rel_marker))
+                builder.add_moving(_marker(sat, scene, symbol), point_at(rel_marker))
+            if sat.show_covariance:
+                extent = max(extent, self._add_bubble(builder, scene, sat, frame, sigma))
         # The Sun vector: the Sun's direction in the chief's RIC axes at every time, as long as the farthest relative
         # position (1 km when nothing else is drawn) so it is neither lost nor dominant. The page's Sun toggle finds
         # it by its meta tag.
-        tips = (extent or 1.0) * vector_to_ric(chief.truth, sun_direction(self.epoch, self.ts))[:, _RIC_AXES]
+        tips = (extent or 1.0) * vector_to_ric(frame, sun_direction(self.epoch, self.ts))[:, _RIC_AXES]
         builder.contain(scene, tips)
 
         def sun_at(k: int) -> dict[str, list[float]]:
@@ -218,6 +261,48 @@ class Scene:
             sun_at,
         )
 
+    def _add_bubble(self, builder: FigureBuilder, scene: str, sat: _Satellite, frame: F64, sigma: float) -> float:
+        """The covariance bubble: the estimate's position ellipsoid in the frame's RIC axes, scaled by ``sigma``.
+
+        A fixed triangulated unit sphere is mapped through sigma · V · diag(√λ) (P = V diag(λ) Vᵀ in plot axes) onto
+        the estimate's relative position, so frames resend only the vertices. Returns its farthest reach.
+        """
+        assert sat.estimate is not None and sat.covariance is not None  # add() enforces it
+        centre = ric_relative_position(frame, sat.estimate[:, :3])[:, _RIC_AXES]
+        p = covariance_to_ric(frame, sat.covariance[:, :3, :3])[:, _RIC_AXES][:, :, _RIC_AXES]
+        drawn = np.all(np.isfinite(centre), axis=1) & np.all(np.isfinite(p), axis=(1, 2))
+        lam, vec = np.linalg.eigh(np.where(drawn[:, None, None], p, np.eye(3)))
+        axes = sigma * vec * np.sqrt(np.clip(lam, 0.0, None))[:, None, :]  # columns: the semi-axis vectors
+        # The ellipsoid's bounding box per time: centre ± sigma √diag(P).
+        half = sigma * np.sqrt(np.clip(np.diagonal(p, axis1=1, axis2=2), 0.0, None))
+        builder.contain(scene, (centre + half)[drawn])
+        builder.contain(scene, (centre - half)[drawn])
+        reach = np.linalg.norm(centre, axis=1) + np.sqrt(np.sum(axes**2, axis=1)).max(axis=1)
+        unit, triangles = _unit_sphere()
+
+        def vertices_at(k: int) -> TraceUpdate:
+            if not drawn[k]:
+                return {"x": [], "y": [], "z": []}
+            v = centre[k] + unit @ axes[k].T
+            return {"x": v[:, 0], "y": v[:, 1], "z": v[:, 2]}
+
+        builder.add_moving(
+            go.Mesh3d(
+                i=triangles[:, 0],
+                j=triangles[:, 1],
+                k=triangles[:, 2],
+                name=sat.name,
+                legendgroup=sat.name,
+                showlegend=False,
+                color=sat.color,
+                opacity=BUBBLE_OPACITY,
+                hoverinfo="skip",
+                scene=scene,
+            ),
+            vertices_at,
+        )
+        return float(reach[drawn].max()) if drawn.any() else 0.0
+
     def _check_new_name(self, name: str) -> None:
         if not isinstance(name, str) or not name:
             raise ValueError(f"satellite name must be a non-empty str, got {name!r}")
@@ -230,22 +315,89 @@ class Scene:
                 return sat
         raise ValueError(f"chief {name!r} is not a satellite or virtual chief in the scene")
 
-    def _states(self, label: str, states: ArrayLike) -> F64:
+    def _states(self, label: str, states: ArrayLike, *, allow_nan_rows: bool = False) -> F64:
         arr = np.array(states, dtype=np.float64)
         expected = (self.ts.size, 6)
         if arr.shape != expected:
             raise ValueError(f"{label} must have shape {expected}, got {arr.shape}")
-        if not np.all(np.isfinite(arr)):
-            raise ValueError(f"{label} must be finite")
+        finite = np.isfinite(arr).reshape(arr.shape[0], -1)
+        missing = (
+            np.all(np.isnan(arr).reshape(arr.shape[0], -1), axis=1) if allow_nan_rows else np.zeros(len(arr), bool)
+        )
+        if not np.all(finite.all(axis=1) | missing):
+            rule = "finite, or all NaN for no value," if allow_nan_rows else "finite"
+            raise ValueError(f"{label} rows must be {rule} at every time")
+        arr.setflags(write=False)
+        return arr
+
+    def _covariance(self, covariance: ArrayLike, missing: np.ndarray) -> F64:
+        arr = np.array(covariance, dtype=np.float64)
+        expected = (self.ts.size, 6, 6)
+        if arr.shape != expected:
+            raise ValueError(f"covariance must have shape {expected}, got {arr.shape}")
+        rows = arr.reshape(arr.shape[0], -1)
+        if not np.all(np.isnan(rows[missing])) or not np.all(np.isfinite(rows[~missing])):
+            raise ValueError("covariance rows must be all NaN exactly where the estimate is, and finite elsewhere")
         arr.setflags(write=False)
         return arr
 
 
+BUBBLE_OPACITY = 0.2  # translucent, so markers inside stay visible
 SUN_COLOR = "#B8860B"  # dark goldenrod: reads as the Sun without matching the palette's orange
 SUN_META = "tag-viz-sun"  # the Sun trace's meta, which control_bar.js looks up for the page toggle
 
 # RIC components (R, I, C) in plot order: x = I, y = C, z = R.
 _RIC_AXES = [1, 2, 0]
+
+
+def _symbol(truth: bool) -> str:
+    return "circle" if truth else "circle-open"
+
+
+def _marker(sat: _Satellite, scene: str, symbol: str) -> go.Scatter3d:
+    return go.Scatter3d(
+        mode="markers",
+        name=sat.name,
+        legendgroup=sat.name,
+        showlegend=False,
+        marker={"color": sat.color, "size": 5, "symbol": symbol},
+        scene=scene,
+    )
+
+
+def _unit_sphere(n_lat: int = 11, n_lon: int = 24) -> tuple[F64, np.ndarray]:
+    """Vertices (V, 3) and triangles (T, 3) of a unit UV sphere.
+
+    The poles, the equator and longitudes 0°, 90°, 180°, 270° are vertices, so ±x, ±y, ±z are on it: mapped onto an
+    ellipsoid, the extreme vertices are exactly its semi-axes.
+    """
+    lat = np.linspace(-np.pi / 2, np.pi / 2, n_lat)[1:-1, None]
+    lon = np.linspace(0.0, 2 * np.pi, n_lon, endpoint=False)[None, :]
+    rings = np.stack(
+        [np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat) * np.ones_like(lon)], axis=-1
+    ).reshape(-1, 3)
+    vertices = np.vstack([[0.0, 0.0, -1.0], rings, [0.0, 0.0, 1.0]])
+    south, north, n_rings = 0, len(vertices) - 1, n_lat - 2
+
+    def at(ring: int, j: int) -> int:
+        return 1 + ring * n_lon + j % n_lon
+
+    triangles = []
+    for j in range(n_lon):
+        triangles.append((south, at(0, j + 1), at(0, j)))
+        triangles.append((north, at(n_rings - 1, j), at(n_rings - 1, j + 1)))
+        for ring in range(n_rings - 1):
+            triangles.append((at(ring, j), at(ring, j + 1), at(ring + 1, j + 1)))
+            triangles.append((at(ring, j), at(ring + 1, j + 1), at(ring + 1, j)))
+    return vertices, np.array(triangles, dtype=np.int64)
+
+
+def _farthest(points: F64) -> float:
+    """The largest distance of any finite point from the origin, 0 when there are none."""
+    norms = np.linalg.norm(points, axis=-1)
+    norms = norms[np.isfinite(norms)]
+    return float(norms.max()) if norms.size else 0.0
+
 
 EARTH_COLOR = "#dfe6ee"  # pale grey-blue, so it never competes with the first satellite's blue
 
