@@ -26,6 +26,14 @@ def right_ascension_deg(s: np.ndarray) -> float:
     return float(np.degrees(np.arctan2(s[1], s[0])) % 360.0)
 
 
+def test_matches_vallado_example_5_1() -> None:
+    # Vallado, Example 5-1: 1994-04-02 00:00 UTC, ecliptic longitude 12.022110°, r_sun = (0.9775636, 0.1910020,
+    # 0.0828125) AU. The vector is quoted to 7 digits (~5e-5° in direction); the model lands 5.4e-5° away.
+    expected = np.array([0.9775636, 0.1910020, 0.0828125])
+    s = sun_direction(datetime(1994, 4, 2, tzinfo=UTC), 0.0)
+    assert angle_deg(s, expected / np.linalg.norm(expected)) < 1e-4
+
+
 def test_scalar_time_gives_a_unit_3_vector() -> None:
     s = sun_direction(MARCH_EQUINOX, 0.0)
     assert s.shape == (3,)
