@@ -17,7 +17,8 @@ def sun_direction(epoch: datetime, ts: ArrayLike) -> F64:
     """Unit vector from the Earth's centre to the Sun at ``epoch`` plus ``ts`` seconds.
 
     Earth-centred inertial axes (mean equator and equinox of date). Astronomical Almanac low-precision
-    solar position (as in Vallado's Sun algorithm), good to about 0.01°; UTC stands in for UT1 and TT.
+    solar position, with the coefficients of Vallado's Sun algorithm (*Fundamentals of Astrodynamics and
+    Applications*, 2nd ed., 2001), good to about 0.01°; UTC stands in for UT1 and TT.
     A scalar ``ts`` gives shape (3,), a one-dimensional array of N times (N, 3); ``ts`` with more than one
     dimension raises ``ValueError``, as does a naive ``epoch``.
     """
@@ -26,7 +27,7 @@ def sun_direction(epoch: datetime, ts: ArrayLike) -> F64:
         raise ValueError(f"ts must be a scalar or one-dimensional (N,), got shape {times.shape}")
     offset = (calendar_epoch_utc(epoch) - _J2000).total_seconds()
     t = (offset + times) / _SECONDS_PER_CENTURY  # Julian centuries since J2000
-    mean_longitude = np.radians(280.460 + 36000.771 * t)
+    mean_longitude = np.radians(280.460 + 36000.770 * t)  # Vallado 2nd ed.; the Almanac rounds to 36000.771
     mean_anomaly = np.radians(357.5291092 + 35999.05034 * t)
     ecliptic_longitude = (
         mean_longitude
