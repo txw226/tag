@@ -3,6 +3,7 @@
 ``tag.viz`` may import ``tag.propagation`` and ``tag.filtering``; neither of them ever imports it.
 """
 
+from tag.viz.orbit_run import scene_from_orbit_run
 from tag.viz.scene import Scene
 
-__all__ = ["Scene"]
+__all__ = ["Scene", "scene_from_orbit_run"]
