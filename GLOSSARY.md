@@ -11,7 +11,7 @@ Computing a satellite's state at another time from its state at an epoch, using 
 _Avoid_: Integration (propagation here is analytical, not numerical), prediction (reserved for the filter's predict step)
 
 **Epoch**:
-The reference time an orbit's state is given at. Propagation times are seconds relative to it.
+The reference time an orbit's state is given at. Propagation times are seconds relative to it. See also calendar epoch.
 
 **Two-body**:
 The gravity model in which the satellite feels only a point-mass central body, so the orbit is a fixed Keplerian ellipse.
@@ -42,6 +42,13 @@ A non-singular element set that stays well defined for circular and equatorial o
 The 6×6 sensitivity of a propagated Cartesian state to the initial Cartesian state.
 _Avoid_: STM in prose, Jacobian (reserved for the filter's `F_jac`/`H_jac`)
 
+**Satellite**:
+A spacecraft's identity (its name, and later its fixed properties), never its states over time.
+
+**Ephemeris**:
+A satellite's states over a time grid, with covariances when it is an estimate. Held beside the satellite, not inside it.
+_Avoid_: Trajectory, track (a filtering term for fixes attributed to one object), history
+
 **Hyperbolic orbit**:
 An orbit with eccentricity ≥ 1, i.e. one that escapes. Outside the propagator's domain.
 _Avoid_: Open orbit, escape trajectory
@@ -62,3 +69,38 @@ The estimate's actual error growing well beyond what its covariance claims, i.e.
 **Lock-out**:
 Divergence that sustains itself because the filter keeps refusing measurements (by gating or rejected updates) as judged against its own wrong estimate.
 _Avoid_: Divergence (lock-out is a specific mechanism of it)
+
+### Relative motion
+
+**Chief**:
+The orbit the RIC frame is built from and centred on, whether or not a satellite flies it.
+_Avoid_: Reference satellite, target (reserved for observation geometry), leader
+
+**Virtual chief**:
+A chief that no satellite occupies: a reference orbit, such as a chief satellite's orbit before it manoeuvred.
+_Avoid_: Reference satellite, ghost
+
+**Deputy**:
+A satellite flying in formation with a chief satellite. A word for prose only: in a relative view every satellite is simply drawn about the chief.
+_Avoid_: Follower, secondary
+
+**RIC frame**:
+The rectilinear frame centred on the chief with axes R along the chief's position, C along its orbit normal (r × v) and I = C × R completing the triad (along the velocity for a circular orbit).
+_Avoid_: RSW, LVLH, Hill frame, RTN (same or similar frames under other names or axis orders)
+
+### Observation geometry
+
+**Calendar epoch**:
+An epoch given as an absolute UTC date and time, needed wherever the Sun's position matters.
+_Avoid_: Absolute epoch, start date
+
+**Observer**:
+The satellite whose instruments look at another satellite. Two satellites can each be an observer of the other.
+
+**Target**:
+The satellite an observer looks at.
+_Avoid_: Chief, deputy (those are relative-motion roles, not observation roles)
+
+**Sun angle**:
+The angle at the observer between the line of sight to the target and the direction to the Sun: 0° puts the Sun in the observer's face, 180° at its back.
+_Avoid_: Phase angle (measured at the target, roughly 180° minus the sun angle), solar exclusion angle
