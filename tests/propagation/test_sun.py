@@ -1,7 +1,3 @@
-"""Sun direction for a calendar epoch plus offset times (Astronomical Almanac low-precision model)."""
-
-from __future__ import annotations
-
 from datetime import UTC, datetime, timedelta, timezone
 
 import numpy as np
@@ -43,6 +39,11 @@ def test_array_of_times_gives_unit_rows_matching_scalar_calls() -> None:
     np.testing.assert_allclose(np.linalg.norm(s, axis=1), 1.0, atol=1e-15)
     for t, row in zip(ts, s, strict=True):
         np.testing.assert_array_equal(row, sun_direction(MARCH_EQUINOX, float(t)))
+
+
+def test_multidimensional_times_are_rejected() -> None:
+    with pytest.raises(ValueError, match="ts"):
+        sun_direction(MARCH_EQUINOX, np.zeros((2, 3)))
 
 
 @pytest.mark.parametrize(("instant", "right_ascension"), [(MARCH_EQUINOX, 0.0), (SEPTEMBER_EQUINOX, 180.0)])

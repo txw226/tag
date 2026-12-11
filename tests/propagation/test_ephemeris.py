@@ -1,7 +1,3 @@
-"""Satellite (identity only) and Ephemeris (states on a time grid beside a satellite)."""
-
-from __future__ import annotations
-
 import dataclasses
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -26,6 +22,11 @@ def test_satellite_is_an_immutable_dict_key() -> None:
 def test_satellite_rejects_an_empty_name() -> None:
     with pytest.raises(ValueError, match="name"):
         Satellite("")
+
+
+def test_satellite_rejects_a_non_str_name() -> None:
+    with pytest.raises(TypeError, match="name"):
+        Satellite(123)  # type: ignore[arg-type]
 
 
 def test_ephemeris_from_two_body_orbit_equals_propagate_many_bit_for_bit() -> None:

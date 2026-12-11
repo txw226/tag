@@ -1,5 +1,3 @@
-"""Inter-satellite range and the sun angle at an observer looking at a target."""
-
 from datetime import UTC, datetime
 
 import numpy as np
@@ -68,6 +66,13 @@ def test_batched_sun_angle_equals_per_row_angle() -> None:
 
 def test_coincident_observer_and_target_have_no_sun_angle() -> None:
     assert np.isnan(sun_angle(R_A, R_A, SUN))
+
+
+def test_zero_sun_direction_has_no_sun_angle() -> None:
+    assert np.isnan(sun_angle(R_A, R_B, np.zeros(3)))
+    angles = sun_angle(np.array([R_A, R_A]), np.array([R_B, R_B]), np.array([SUN, [0.0, 0.0, 0.0]]))
+    assert not np.isnan(angles[0])
+    assert np.isnan(angles[1])
     np.testing.assert_array_equal(np.isnan(sun_angle([R_A, R_A], [R_A, R_B], SUN)), [True, False])
 
 

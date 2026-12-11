@@ -6,12 +6,12 @@ like a real one.
 """
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike
 
-type _F64 = NDArray[np.float64]
+from tag.propagation._types import F64
 
 
-def ric_basis(chief: ArrayLike) -> _F64:
+def ric_basis(chief: ArrayLike) -> F64:
     """Rows (R, I, C) of the RIC basis in inertial axes: (3, 3) for a chief (6,), (N, 3, 3) for (N, 6).
 
     ``basis @ x`` takes inertial components to RIC components. A NaN chief row (no state at that time) gives a
@@ -32,7 +32,7 @@ def ric_basis(chief: ArrayLike) -> _F64:
     return np.stack([r_hat, i_hat, c_hat], axis=-2)
 
 
-def ric_relative_position(chief: ArrayLike, positions: ArrayLike) -> _F64:
+def ric_relative_position(chief: ArrayLike, positions: ArrayLike) -> F64:
     """Positions relative to the chief's, in RIC components: (3,) or (N, 3).
 
     ``positions`` (3,) or (N, 3) broadcasts against ``chief`` (6,) or (N, 6), so one chief can serve many
@@ -42,7 +42,7 @@ def ric_relative_position(chief: ArrayLike, positions: ArrayLike) -> _F64:
     return vector_to_ric(c, np.asarray(positions, dtype=np.float64) - c[..., :3])
 
 
-def vector_to_ric(chief: ArrayLike, vectors: ArrayLike) -> _F64:
+def vector_to_ric(chief: ArrayLike, vectors: ArrayLike) -> F64:
     """Any vectors (such as the Sun's direction) in the chief's RIC axes: rotation only, no offset.
 
     Shapes broadcast as in `ric_relative_position`.
@@ -50,12 +50,12 @@ def vector_to_ric(chief: ArrayLike, vectors: ArrayLike) -> _F64:
     return np.einsum("...ij,...j->...i", ric_basis(chief), np.asarray(vectors, dtype=np.float64))
 
 
-def vector_from_ric(chief: ArrayLike, vectors: ArrayLike) -> _F64:
+def vector_from_ric(chief: ArrayLike, vectors: ArrayLike) -> F64:
     """RIC components back to inertial axes, the inverse of `vector_to_ric`. Shapes broadcast the same way."""
     return np.einsum("...ji,...j->...i", ric_basis(chief), np.asarray(vectors, dtype=np.float64))
 
 
-def covariance_to_ric(chief: ArrayLike, covariances: ArrayLike) -> _F64:
+def covariance_to_ric(chief: ArrayLike, covariances: ArrayLike) -> F64:
     """Position (3, 3) or full-state (6, 6) covariances re-expressed in the chief's RIC axes, as B P Bᵀ.
 
     For 6 x 6, B is block-diagonal (the basis for position and again for velocity), so the velocity components

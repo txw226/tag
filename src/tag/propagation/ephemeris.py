@@ -18,11 +18,16 @@ from tag.propagation.epoch import calendar_epoch_utc
 
 @dataclass(frozen=True)
 class Satellite:
-    """A spacecraft's identity: a non-empty name. Immutable and hashable; never holds states."""
+    """A spacecraft's identity: a non-empty name. Immutable and hashable; never holds states.
+
+    A non-``str`` name raises ``TypeError``, an empty one ``ValueError``.
+    """
 
     name: str
 
     def __post_init__(self) -> None:
+        if not isinstance(self.name, str):
+            raise TypeError(f"satellite name must be a str, got {type(self.name).__name__}")
         if not self.name:
             raise ValueError("satellite name must be a non-empty string")
 
@@ -81,7 +86,11 @@ class Ephemeris:
 
     @classmethod
     def from_two_body_orbit(cls, orbit: TwoBodyOrbit, epoch: datetime, ts: npt.ArrayLike) -> Ephemeris:
-        """Propagate ``orbit`` (whose epoch is ``epoch``) to every offset in ``ts``; no covariances."""
+        """Propagate ``orbit`` to every offset in ``ts``; no covariances.
+
+        ``TwoBodyOrbit`` holds no calendar epoch, so the caller must pass as ``epoch`` the calendar epoch that
+        the orbit's state corresponds to (its ``dt = 0``).
+        """
         times = np.asarray(ts, dtype=np.float64)
         return cls(epoch, times, orbit.propagate_many(times))
 
