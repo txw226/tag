@@ -1,10 +1,10 @@
 """Two-body propagation of three Earth orbits over one day.
 
 A near-circular LEO, an eccentric Molniya-like orbit and GEO, each built as a TwoBodyOrbit from a
-Cartesian state at the epoch and propagated to every 30 s over a day. The figure shows the orbits in
-3D around the Earth, altitude against time, and how well specific energy and angular momentum are
-conserved (relative error, against the epoch values). It also prints the cost of one scalar Python
-call and, per point, of one batched call over the day.
+Cartesian state at the calendar epoch (2026-12-11 12:00 UTC) and propagated to every 30 s over a day.
+The figure shows the orbits in 3D around the Earth, altitude against UTC time, and how well specific
+energy and angular momentum are conserved (relative error, against the epoch values). It also prints
+the cost of one scalar Python call and, per point, of one batched call over the day.
 
 Run:  uv run python examples/propagation/two_body_day.py [--no-show]
 Writes examples/propagation/out/two_body_day.html.
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import timeit
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from plotly.subplots import make_subplots
 
 from tag.propagation import EARTH_MU, TwoBodyOrbit
 
+EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)  # calendar epoch of the states below
 EARTH_RADIUS = 6378.137  # km, equatorial
 DAY = 86400.0  # s
 STEP = 30.0  # s
@@ -63,6 +65,10 @@ def main() -> None:
     args = parser.parse_args()
 
     times = np.arange(0.0, DAY + STEP, STEP)
+    # UTC times for the axes (naive datetime64, which plotly draws as given).
+    when = np.datetime64(EPOCH.replace(tzinfo=None), "s") + times.astype("timedelta64[s]")
+    end = EPOCH + timedelta(seconds=float(times[-1]))
+    print(f"epoch {EPOCH:%Y-%m-%d %H:%M} UTC, propagated to {end:%Y-%m-%d %H:%M} UTC")
     fig = make_subplots(
         rows=3,
         cols=2,
@@ -95,20 +101,20 @@ def main() -> None:
             row=1,
             col=1,
         )
-        hours = times / 3600
         common = {"mode": "lines", "line": line, "legendgroup": name, "showlegend": False, "name": name}
         altitude = np.linalg.norm(states[:, :3], axis=1) - EARTH_RADIUS
-        fig.add_trace(go.Scatter(x=hours, y=altitude, **common), row=1, col=2)
-        fig.add_trace(go.Scatter(x=hours, y=e_err, **common), row=2, col=2)
-        fig.add_trace(go.Scatter(x=hours, y=h_err, **common), row=3, col=2)
+        fig.add_trace(go.Scatter(x=when, y=altitude, **common), row=1, col=2)
+        fig.add_trace(go.Scatter(x=when, y=e_err, **common), row=2, col=2)
+        fig.add_trace(go.Scatter(x=when, y=h_err, **common), row=3, col=2)
 
     fig.update_scenes(aspectmode="data", xaxis_title="x", yaxis_title="y", zaxis_title="z")
     fig.update_yaxes(title_text="km", type="log", row=1, col=2)
     fig.update_yaxes(exponentformat="e", row=2, col=2)
     fig.update_yaxes(exponentformat="e", row=3, col=2)
-    fig.update_xaxes(title_text="t (h)", row=3, col=2)
+    fig.update_xaxes(title_text="time (UTC)", row=3, col=2)
     fig.update_layout(
-        title="Two-body propagation over one day (conserved quantities stay at float64 rounding)",
+        title=f"Two-body propagation over one day from {EPOCH:%Y-%m-%d %H:%M} UTC "
+        "(conserved quantities stay at float64 rounding)",
         template="plotly_white",
         height=900,
         legend={"x": 0.0, "y": 1.0},
