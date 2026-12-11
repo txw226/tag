@@ -275,3 +275,13 @@ def test_write_html_takes_sigma(tmp_path: Path) -> None:
         scene.write_html(tmp_path / "x.html", "a", sigma=0.0, include_plotlyjs="cdn")
     scene.write_html(tmp_path / "y.html", "a", sigma=2.0, include_plotlyjs="cdn")
     assert "mesh3d" in (tmp_path / "y.html").read_text()
+
+
+def test_bad_estimate_and_covariance_rows_are_reported_by_index() -> None:
+    est, cov = _orbit(LEO), _covariances()
+    est[4, 1] = np.nan
+    with pytest.raises(ValueError, match=r"'a' estimate.*row 4"):
+        Scene(EPOCH, TS).add("a", estimate=est)
+    est[4] = np.nan
+    with pytest.raises(ValueError, match=r"'a' estimate.*covariance row 4"):
+        Scene(EPOCH, TS).add("a", estimate=est, covariance=cov)

@@ -85,3 +85,36 @@ def test_add_rejects_an_empty_name() -> None:
     ts = np.arange(5.0)
     with pytest.raises(ValueError, match="name"):
         Scene(EPOCH, ts).add("", truth=_truth(ts))
+
+
+@pytest.mark.parametrize("name", [1, None, b"a"], ids=["int", "none", "bytes"])
+def test_a_non_str_name_is_a_type_error_for_satellites_and_virtual_chiefs(name: object) -> None:
+    ts = np.arange(5.0)
+    scene = Scene(EPOCH, ts)
+    with pytest.raises(TypeError, match="str"):
+        scene.add(name, truth=_truth(ts))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="str"):
+        scene.add_virtual_chief(name, _truth(ts))  # type: ignore[arg-type]
+
+
+def test_an_empty_virtual_chief_name_is_a_value_error() -> None:
+    ts = np.arange(5.0)
+    with pytest.raises(ValueError, match="name"):
+        Scene(EPOCH, ts).add_virtual_chief("", _truth(ts))
+
+
+def test_bad_times_and_states_are_reported_by_index_like_an_ephemeris() -> None:
+    with pytest.raises(ValueError, match="index 1"):
+        Scene(EPOCH, np.array([0.0, np.nan, 2.0]))
+    with pytest.raises(ValueError, match="index 2"):
+        Scene(EPOCH, np.array([0.0, 2.0, 1.0]))
+    ts = np.arange(5.0)
+    truth = _truth(ts)
+    truth[3, 4] = np.inf
+    with pytest.raises(ValueError, match=r"'a' truth.*row 3"):
+        Scene(EPOCH, ts).add("a", truth=truth)
+    truth[3] = np.nan  # an all-NaN row is "no state" in an ephemeris, but a truth or virtual chief has every state
+    with pytest.raises(ValueError, match=r"'a' truth.*row 3"):
+        Scene(EPOCH, ts).add("a", truth=truth)
+    with pytest.raises(ValueError, match=r"'vc' states.*row 3"):
+        Scene(EPOCH, ts).add_virtual_chief("vc", truth)

@@ -13,6 +13,7 @@ from numpy.typing import ArrayLike
 
 from tag.propagation import (
     EARTH_RE,
+    Ephemeris,
     covariance_to_ric,
     inter_satellite_range,
     ric_relative_position,
@@ -62,14 +63,10 @@ class Scene:
     def __init__(self, epoch: datetime, ts: ArrayLike) -> None:
         self.epoch = calendar_epoch_utc(epoch)
         ts_arr = np.array(ts, dtype=np.float64)
-        if ts_arr.ndim != 1 or ts_arr.size == 0:
-            raise ValueError(f"ts must be a non-empty 1-D array, got shape {ts_arr.shape}")
-        if not np.all(np.isfinite(ts_arr)):
-            raise ValueError("ts must be finite")
-        if np.any(np.diff(ts_arr) <= 0.0):
-            raise ValueError("ts must be strictly increasing")
-        ts_arr.setflags(write=False)
-        self.ts: F64 = ts_arr
+        # An ephemeris with no states checks the grid as every ephemeris does (1-D, finite, strictly increasing).
+        self.ts: F64 = Ephemeris(self.epoch, ts_arr, np.full((ts_arr.size, 6), np.nan)).ts
+        if self.ts.size == 0:
+            raise ValueError("ts must not be empty")
         self._satellites: list[_Satellite] = []
 
     def add(
@@ -89,19 +86,18 @@ class Scene:
         exactly where the estimate is; ``show_covariance`` draws its position ellipsoid as a bubble in the RIC view.
         ``color`` is any CSS colour; by default satellites take the palette colours in the order added.
         """
-        self._check_new_name(name)
+        self._check_new_name(name, "satellite")
         if truth is None and estimate is None:
             raise ValueError(f"satellite {name!r} needs a truth or estimate")
         if covariance is not None and estimate is None:
             raise ValueError(f"satellite {name!r}: a covariance needs an estimate")
         if show_covariance and covariance is None:
             raise ValueError(f"satellite {name!r}: show_covariance needs a covariance")
-        truth_arr = None if truth is None else self._states("truth", truth)
-        est_arr = None if estimate is None else self._states("estimate", estimate, allow_nan_rows=True)
-        cov_arr = None
-        if covariance is not None:
-            assert est_arr is not None
-            cov_arr = self._covariance(covariance, missing=np.isnan(est_arr[:, 0]))
+        truth_arr = None if truth is None else self._ephemeris(f"satellite {name!r} truth", truth).eci_states
+        est_arr, cov_arr = None, None
+        if estimate is not None:
+            est = self._ephemeris(f"satellite {name!r} estimate", estimate, covariance, every_row=False)
+            est_arr, cov_arr = est.eci_states, est.covariances
         n_colored = sum(not sat.virtual for sat in self._satellites)
         self._satellites.append(
             _Satellite(
@@ -120,8 +116,9 @@ class Scene:
         It is drawn in neutral dark grey: a dashed orbit line in the inertial view and a grey marker in the RIC view.
         Names are unique across satellites and virtual chiefs.
         """
-        self._check_new_name(name)
-        self._satellites.append(_Satellite(name, self._states("states", states), VIRTUAL_CHIEF_COLOR, virtual=True))
+        self._check_new_name(name, "virtual chief")
+        vc_states = self._ephemeris(f"virtual chief {name!r} states", states).eci_states
+        self._satellites.append(_Satellite(name, vc_states, VIRTUAL_CHIEF_COLOR, virtual=True))
 
     def render(
         self,
@@ -383,9 +380,12 @@ class Scene:
         )
         return float(reach[drawn].max()) if drawn.any() else 0.0
 
-    def _check_new_name(self, name: str) -> None:
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"satellite name must be a non-empty str, got {name!r}")
+    def _check_new_name(self, name: str, kind: str) -> None:
+        """Like ``Satellite``'s: a non-``str`` name is a ``TypeError``, an empty one a ``ValueError``; and unique."""
+        if not isinstance(name, str):
+            raise TypeError(f"{kind} name must be a str, got {type(name).__name__}")
+        if not name:
+            raise ValueError(f"{kind} name must be a non-empty str")
         if any(sat.name == name for sat in self._satellites):
             raise ValueError(f"a satellite or virtual chief named {name!r} is already in the scene")
 
@@ -395,31 +395,21 @@ class Scene:
                 return sat
         raise ValueError(f"chief {name!r} is not a satellite or virtual chief in the scene")
 
-    def _states(self, label: str, states: ArrayLike, *, allow_nan_rows: bool = False) -> F64:
-        arr = np.array(states, dtype=np.float64)
-        expected = (self.ts.size, 6)
-        if arr.shape != expected:
-            raise ValueError(f"{label} must have shape {expected}, got {arr.shape}")
-        finite = np.isfinite(arr).reshape(arr.shape[0], -1)
-        missing = (
-            np.all(np.isnan(arr).reshape(arr.shape[0], -1), axis=1) if allow_nan_rows else np.zeros(len(arr), bool)
-        )
-        if not np.all(finite.all(axis=1) | missing):
-            rule = "finite, or all NaN for no value," if allow_nan_rows else "finite"
-            raise ValueError(f"{label} rows must be {rule} at every time")
-        arr.setflags(write=False)
-        return arr
+    def _ephemeris(
+        self, what: str, states: ArrayLike, covariance: ArrayLike | None = None, *, every_row: bool = True
+    ) -> Ephemeris:
+        """``states`` (and ``covariance``) on the scene's grid, validated as an ``Ephemeris``; errors start ``what``.
 
-    def _covariance(self, covariance: ArrayLike, missing: np.ndarray) -> F64:
-        arr = np.array(covariance, dtype=np.float64)
-        expected = (self.ts.size, 6, 6)
-        if arr.shape != expected:
-            raise ValueError(f"covariance must have shape {expected}, got {arr.shape}")
-        rows = arr.reshape(arr.shape[0], -1)
-        if not np.all(np.isnan(rows[missing])) or not np.all(np.isfinite(rows[~missing])):
-            raise ValueError("covariance rows must be all NaN exactly where the estimate is, and finite elsewhere")
-        arr.setflags(write=False)
-        return arr
+        With ``every_row`` (truth, virtual chiefs) an all-NaN "no state" row is rejected too.
+        """
+        try:
+            eph = Ephemeris(self.epoch, self.ts, states, covariance)
+        except ValueError as e:
+            raise ValueError(f"{what}: {e}") from None
+        missing = np.isnan(eph.eci_states).all(axis=1)
+        if every_row and missing.any():
+            raise ValueError(f"{what}: state row {int(np.argmax(missing))} must be finite (it needs every state)")
+        return eph
 
 
 BUBBLE_OPACITY = 0.2  # translucent, so markers inside stay visible
