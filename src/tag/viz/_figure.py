@@ -48,6 +48,12 @@ class _Scene3D:
 
 
 @dataclass
+class _Strip:
+    title: str
+    y_range: tuple[float, float]
+
+
+@dataclass
 class FigureBuilder:
     """Collects traces, 3D scenes and readout rows, then builds the figure and its frames.
 
@@ -62,10 +68,22 @@ class FigureBuilder:
     _moving: list[_Moving] = field(default_factory=list)
     _scenes: dict[str, _Scene3D] = field(default_factory=dict)
     _readout: list[dict[str, Any]] = field(default_factory=list)
+    _strips: list[_Strip] = field(default_factory=list)
 
     def add_scene(self, name: str, title: str) -> None:
         """Add a 3D scene (``"scene"``, ``"scene2"``, ...), laid out side by side in the order added."""
         self._scenes[name] = _Scene3D(title)
+
+    def add_strip(self, title: str, y_range: tuple[float, float]) -> tuple[str, str]:
+        """Add a 2D time-series strip below the 3D scenes, titled ``title`` on its fixed y range ``y_range``.
+
+        Returns the trace-side axis ids ``(xaxis, yaxis)`` to put on its traces, e.g. ``("x2", "y2")``. Strips are
+        stacked top to bottom in the order added; the x axis is the elapsed time in seconds.
+        """
+        self._strips.append(_Strip(title, y_range))
+        n = len(self._strips)
+        suffix = "" if n == 1 else str(n)
+        return "x" + suffix, "y" + suffix
 
     def contain(self, scene: str, points: F64) -> None:
         """Make the scene's fixed, equal-span axis ranges contain ``points`` (..., 3); NaN rows are ignored."""
@@ -98,9 +116,11 @@ class FigureBuilder:
             )
             for j, k in enumerate(self.frames)
         ]
+        # All domains are set here: 3D scenes side by side on top, strips stacked below them.
+        scenes_bottom = STRIPS_HEIGHT if self._strips else 0.0
         width = 1.0 / max(len(self._scenes), 1)
         for j, (name, scene) in enumerate(self._scenes.items()):
-            fig.layout[name] = _scene_layout(scene, (j * width, (j + 1) * width))
+            fig.layout[name] = _scene_layout(scene, (j * width, (j + 1) * width), (scenes_bottom, 1.0))
             fig.add_annotation(
                 text=scene.title,
                 x=(j + 0.5) * width,
@@ -110,6 +130,7 @@ class FigureBuilder:
                 yanchor="bottom",
                 showarrow=False,
             )
+        self._layout_strips(fig)
         utc = [_utc(self.epoch + timedelta(seconds=float(self.ts[k]))) for k in self.frames]
         fig.update_layout(
             margin={"l": 0, "r": 0, "t": 30, "b": 0},
@@ -125,8 +146,41 @@ class FigureBuilder:
         )
         return fig
 
+    def _layout_strips(self, fig: go.Figure) -> None:
+        n = len(self._strips)
+        if n == 0:
+            return
+        span = (0.0, float(self.ts[-1] - self.ts[0]))
+        # A gap below the 3D scenes, room for the time axis's labels at the bottom, and a gap between strips.
+        area_top, area_bottom, gap = STRIPS_HEIGHT - 0.06, 0.08, 0.04
+        pitch = (area_top - area_bottom + gap) / n
+        for j, strip in enumerate(self._strips):
+            suffix = "" if j == 0 else str(j + 1)
+            top = area_top - j * pitch
+            xaxis: dict[str, Any] = {
+                "domain": [0.08, 0.98],
+                "anchor": "y" + suffix,
+                "range": list(span),
+                "autorange": False,
+                "showticklabels": j == n - 1,
+                "title": {"text": "t [s]" if j == n - 1 else ""},
+            }
+            if j > 0:
+                xaxis["matches"] = "x"  # zooming one strip in time zooms them all
+            fig.layout["xaxis" + suffix] = xaxis
+            fig.layout["yaxis" + suffix] = {
+                "domain": [top - pitch + gap, top],
+                "anchor": "x" + suffix,
+                "range": list(strip.y_range),
+                "autorange": False,
+                "title": {"text": strip.title},
+            }
 
-def _scene_layout(scene: _Scene3D, x_domain: tuple[float, float]) -> dict[str, Any]:
+
+STRIPS_HEIGHT = 0.4  # fraction of the figure's height below the 3D scenes when there are strips
+
+
+def _scene_layout(scene: _Scene3D, x_domain: tuple[float, float], y_domain: tuple[float, float]) -> dict[str, Any]:
     """Fixed ranges with one shared span on every axis, so ``aspectmode="cube"`` is true to scale."""
     pts = np.vstack(scene.points) if scene.points else np.zeros((1, 3))
     lo, hi = pts.min(axis=0), pts.max(axis=0)
@@ -137,7 +191,7 @@ def _scene_layout(scene: _Scene3D, x_domain: tuple[float, float]) -> dict[str, A
         for axis, c in zip("xyz", center, strict=True)
     }
     layout["aspectmode"] = "cube"
-    layout["domain"] = {"x": list(x_domain), "y": [0.0, 1.0]}
+    layout["domain"] = {"x": list(x_domain), "y": list(y_domain)}
     return layout
 
 
