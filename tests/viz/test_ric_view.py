@@ -25,11 +25,13 @@ def _two_sats(n: int = 60) -> tuple[Scene, np.ndarray, np.ndarray]:
 
 
 def _ric_traces(fig: go.Figure, name: str) -> list[Any]:
-    return [t for t in fig.data if t.name == name and t.scene == RIC]
+    return [t for t in fig.data if t.name == name and getattr(t, "scene", None) == RIC]
 
 
 def _ric_index(fig: go.Figure, name: str, mode: str) -> int:
-    (index,) = [i for i, t in enumerate(fig.data) if t.name == name and t.scene == RIC and t.mode == mode]
+    (index,) = [
+        i for i, t in enumerate(fig.data) if t.name == name and getattr(t, "scene", None) == RIC and t.mode == mode
+    ]
     return index
 
 
@@ -80,7 +82,7 @@ def test_without_a_chief_there_is_no_ric_view() -> None:
     scene, _, _ = _two_sats()
     fig = scene.render()
     assert RIC not in fig.layout.to_plotly_json()
-    assert not any(t.scene == RIC for t in fig.data)
+    assert not any(getattr(t, "scene", None) == RIC for t in fig.data)
 
 
 GREY = "#555555"
@@ -176,7 +178,7 @@ def test_the_fixed_ric_ranges_contain_every_relative_path_and_the_sun_vector() -
     scene, _, _ = _manoeuvre()
     scene.add("far", truth=TwoBodyOrbit(NEAR).propagate_many(scene.ts))
     fig = scene.render("vc", max_frames=7)
-    lines = [_xyz(t) for t in fig.data if t.scene == RIC and t.mode == "lines" and t.name != "Sun"]
+    lines = [_xyz(t) for t in fig.data if getattr(t, "scene", None) == RIC and t.mode == "lines" and t.name != "Sun"]
     assert len(lines) == 2
     sun = _frame_xyz(fig, fig.data.index(_sun(fig))).reshape(-1, 3)
     everything = np.vstack([*lines, sun])

@@ -89,9 +89,9 @@ def test_render_rejects_fewer_than_two_max_frames() -> None:
         scene.render(max_frames=1)
 
 
-def test_each_frame_updates_only_the_satellite_markers() -> None:
+def test_without_stats_plots_each_frame_updates_only_the_satellite_markers() -> None:
     scene, _ = _scene(200, LEO, MEO, GTO)
-    fig = scene.render(max_frames=50)
+    fig = scene.render(plots=False, max_frames=50)
     markers = sorted(_marker_index(fig, name) for name in ("sat0", "sat1", "sat2"))
     for frame in fig.frames:
         assert sorted(frame.traces) == markers

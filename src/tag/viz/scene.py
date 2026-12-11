@@ -1,5 +1,6 @@
 """The ``Scene``: a calendar epoch, one shared time grid and named satellites on it."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from importlib.resources import files
@@ -10,7 +11,15 @@ import numpy as np
 import plotly.graph_objects as go
 from numpy.typing import ArrayLike
 
-from tag.propagation import EARTH_RE, covariance_to_ric, ric_relative_position, sun_direction, vector_to_ric
+from tag.propagation import (
+    EARTH_RE,
+    covariance_to_ric,
+    inter_satellite_range,
+    ric_relative_position,
+    sun_angle,
+    sun_direction,
+    vector_to_ric,
+)
 from tag.propagation._types import F64
 from tag.propagation.epoch import calendar_epoch_utc
 from tag.viz._figure import FigureBuilder, TraceUpdate, frame_indices, point_at
@@ -115,7 +124,14 @@ class Scene:
         self._satellites.append(_Satellite(name, self._states("states", states), VIRTUAL_CHIEF_COLOR, virtual=True))
 
     def render(
-        self, chief: str | None = None, *, sigma: float = 1.0, show_sun: bool = True, max_frames: int = 1000
+        self,
+        chief: str | None = None,
+        *,
+        sigma: float = 1.0,
+        show_sun: bool = True,
+        observations: Sequence[tuple[str, str]] | None = None,
+        plots: bool = True,
+        max_frames: int = 1000,
     ) -> go.Figure:
         """Render the scene as a plotly figure with one animation frame per shown time.
 
@@ -127,15 +143,22 @@ class Scene:
 
         Frames are thinned to at most ``max_frames`` (at least 2), always keeping the first and last time; lines keep
         every time in ``ts``. Each frame updates only the moving traces, and axis ranges are fixed from the whole run.
+
+        ``observations`` are (observer, target) satellite-name pairs, by default every ordered pair of satellites. Below
+        the 3D views, a range strip has one line per unordered pair and a sun-angle strip (degrees) one per
+        observation, each with a time cursor; the readout always shows every stat's value at the current frame.
+        ``plots=False`` drops the strips and keeps the readout.
         """
         if chief is not None:
             self._chief(chief)
         if not (np.isfinite(sigma) and sigma > 0.0):
             raise ValueError(f"sigma must be positive and finite, got {sigma}")
+        pairs = self._observations(observations)
         builder = FigureBuilder(self.epoch, self.ts, frame_indices(self.ts.size, max_frames))
         self._add_inertial(builder)
         if chief is not None:
             self._add_ric(builder, chief, sigma, show_sun)
+        self._add_stats(builder, pairs, plots=plots)
         return builder.build()
 
     def write_html(
@@ -145,6 +168,8 @@ class Scene:
         *,
         sigma: float = 1.0,
         show_sun: bool = True,
+        observations: Sequence[tuple[str, str]] | None = None,
+        plots: bool = True,
         max_frames: int = 1000,
         include_plotlyjs: bool | Literal["cdn"] = True,
     ) -> None:
@@ -153,7 +178,9 @@ class Scene:
         Takes ``render``'s options. plotly.js is embedded by default, so the page works offline;
         ``include_plotlyjs="cdn"`` loads it from the CDN instead, for a much smaller file.
         """
-        fig = self.render(chief, sigma=sigma, show_sun=show_sun, max_frames=max_frames)
+        fig = self.render(
+            chief, sigma=sigma, show_sun=show_sun, observations=observations, plots=plots, max_frames=max_frames
+        )
         fig.write_html(
             path,
             include_plotlyjs=include_plotlyjs,
@@ -186,6 +213,59 @@ class Scene:
             )
             for states, symbol in sat.markers():
                 builder.add_moving(_marker(sat, scene, symbol), point_at(states[:, :3]))
+
+    def _observations(self, observations: Sequence[tuple[str, str]] | None) -> list[tuple[_Satellite, _Satellite]]:
+        """The (observer, target) satellites; by default every ordered pair of satellites (never a virtual chief)."""
+        satellites = [sat for sat in self._satellites if not sat.virtual]
+        if observations is None:
+            return [(a, b) for a in satellites for b in satellites if a is not b]
+        by_name = {sat.name: sat for sat in satellites}
+        pairs = []
+        for observer, target in observations:
+            for name in (observer, target):
+                if name not in by_name:
+                    raise ValueError(f"observation ({observer!r}, {target!r}): no satellite named {name!r}")
+            if observer == target:
+                raise ValueError(f"observation ({observer!r}, {target!r}): a satellite can't observe itself")
+            pairs.append((by_name[observer], by_name[target]))
+        return pairs
+
+    def _add_stats(self, builder: FigureBuilder, pairs: list[tuple[_Satellite, _Satellite]], *, plots: bool) -> None:
+        """Range per unordered pair and sun angle per observation: strips with time cursors (if ``plots``) and readout."""
+        if not pairs:
+            return
+        ranges: dict[frozenset[str], tuple[str, F64]] = {}
+        for observer, target in pairs:
+            key = frozenset((observer.name, target.name))
+            if key not in ranges:
+                label = f"{observer.name}–{target.name}"
+                ranges[key] = label, inter_satellite_range(_stats_position(observer), _stats_position(target))
+        sun = sun_direction(self.epoch, self.ts)
+        angles = [
+            (
+                f"{observer.name}→{target.name}",
+                observer.color,
+                np.degrees(sun_angle(_stats_position(observer), _stats_position(target), sun)),
+            )
+            for observer, target in pairs
+        ]
+        for label, values in ranges.values():
+            builder.add_readout(f"range {label}", [_reading(v, ".3f", " km") for v in values])
+        for label, _, values in angles:
+            builder.add_readout(f"sun angle {label}", [_reading(v, ".2f", "°") for v in values])
+        if not plots:
+            return
+        elapsed = self.ts - self.ts[0]
+        finite = np.concatenate([values[np.isfinite(values)] for _, values in ranges.values()])
+        top = 1.05 * float(finite.max()) if finite.size else 1.0
+        range_axes = builder.add_strip("range [km]", (0.0, top or 1.0))
+        for j, (label, values) in enumerate(ranges.values()):
+            builder.add_static(_stat_line(label, elapsed, values, STAT_COLORS[j % len(STAT_COLORS)], range_axes))
+        _add_cursor(builder, elapsed, range_axes, (0.0, top or 1.0))
+        angle_axes = builder.add_strip("sun angle [deg]", (0.0, 180.0))
+        for label, color, values in angles:
+            builder.add_static(_stat_line(label, elapsed, values, color, angle_axes))
+        _add_cursor(builder, elapsed, angle_axes, (0.0, 180.0))
 
     def _add_ric(self, builder: FigureBuilder, chief_name: str, sigma: float, show_sun: bool) -> None:
         """The RIC view about the chief: x = I, y = C, z = R, so radial points up."""
@@ -343,6 +423,56 @@ class Scene:
 
 
 BUBBLE_OPACITY = 0.2  # translucent, so markers inside stay visible
+
+
+def _stats_position(sat: _Satellite) -> F64:
+    """The positions (N, 3) a satellite's stats are computed from: its truth, else its estimate (NaN rows where none)."""
+    return sat.states[:, :3]
+
+
+# Range lines belong to a pair, not one satellite, so they take their own (grey-to-black) colours.
+STAT_COLORS = ("#222222", "#777777", "#444444", "#999999")
+
+
+def _reading(value: float, spec: str, unit: str) -> str:
+    """A readout value, or an em dash where it is NaN (no position yet, e.g. before an estimate's first update)."""
+    return f"{value:{spec}}{unit}" if np.isfinite(value) else "—"
+
+
+def _stat_line(label: str, elapsed: F64, values: F64, color: str, axes: tuple[str, str]) -> go.Scatter:
+    return go.Scatter(
+        x=elapsed,
+        y=values,
+        mode="lines",
+        name=label,
+        line={"color": color, "width": 1.5},
+        xaxis=axes[0],
+        yaxis=axes[1],
+        showlegend=False,
+        hovertemplate=f"{label}: %{{y:.3f}}<extra></extra>",
+    )
+
+
+def _add_cursor(builder: FigureBuilder, elapsed: F64, axes: tuple[str, str], y_range: tuple[float, float]) -> None:
+    """A vertical line at the current frame's time spanning the strip's fixed y range."""
+
+    def update(k: int) -> TraceUpdate:
+        return {"x": [float(elapsed[k])] * 2, "y": list(y_range)}
+
+    builder.add_moving(
+        go.Scatter(
+            mode="lines",
+            name="cursor",
+            line={"color": "#888888", "width": 1, "dash": "dot"},
+            xaxis=axes[0],
+            yaxis=axes[1],
+            showlegend=False,
+            hoverinfo="skip",
+        ),
+        update,
+    )
+
+
 SUN_COLOR = "#B8860B"  # dark goldenrod: reads as the Sun without matching the palette's orange
 SUN_META = "tag-viz-sun"  # the Sun trace's meta, which control_bar.js looks up for the page toggle
 
