@@ -150,3 +150,13 @@ def test_write_html_forwards_the_stats_options(tmp_path: Path) -> None:
     html = path.read_text()
     assert "sun angle B→A" in html or "sun angle B\\u2192A" in html
     assert "range [km]" not in html
+
+
+def test_virtual_chiefs_are_neither_observers_nor_targets() -> None:
+    scene, truths = _scene(20, LEO, MEO)
+    scene.add_virtual_chief("vc", truths["A"])
+    fig = scene.render("vc")
+    assert sorted(_strip_lines(fig, RANGE)) == ["A–B"]
+    assert sorted(_strip_lines(fig, SUN_ANGLE)) == ["A→B", "B→A"]
+    with pytest.raises(ValueError, match="no satellite named 'vc'"):
+        scene.render(observations=[("A", "vc")])

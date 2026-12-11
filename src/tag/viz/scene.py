@@ -11,13 +11,21 @@ import numpy as np
 import plotly.graph_objects as go
 from numpy.typing import ArrayLike
 
-from tag.propagation import EARTH_RE, inter_satellite_range, sun_angle, sun_direction
+from tag.propagation import (
+    EARTH_RE,
+    inter_satellite_range,
+    ric_relative_position,
+    sun_angle,
+    sun_direction,
+    vector_to_ric,
+)
 from tag.propagation._types import F64
 from tag.propagation.epoch import calendar_epoch_utc
 from tag.viz._figure import FigureBuilder, TraceUpdate, frame_indices, point_at
 
 # Okabe–Ito without yellow (too pale on white), assigned in the order satellites are added, cycling.
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9")
+VIRTUAL_CHIEF_COLOR = "#555555"  # neutral dark grey, never a palette colour
 
 
 @dataclass(frozen=True)
@@ -25,6 +33,7 @@ class _Satellite:
     name: str
     truth: F64  # (N, 6) ECI states
     color: str
+    virtual: bool = False  # a virtual chief: a reference orbit no satellite occupies
 
 
 class Scene:
@@ -52,21 +61,34 @@ class Scene:
 
         ``color`` is any CSS colour; by default satellites take the palette colours in the order added.
         """
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"satellite name must be a non-empty str, got {name!r}")
-        if any(sat.name == name for sat in self._satellites):
-            raise ValueError(f"a satellite named {name!r} is already in the scene")
+        self._check_new_name(name)
         truth_arr = self._states("truth", truth)
-        self._satellites.append(_Satellite(name, truth_arr, color or PALETTE[len(self._satellites) % len(PALETTE)]))
+        n_colored = sum(not sat.virtual for sat in self._satellites)
+        self._satellites.append(_Satellite(name, truth_arr, color or PALETTE[n_colored % len(PALETTE)]))
+
+    def add_virtual_chief(self, name: str, states: ArrayLike) -> None:
+        """Add a virtual chief: a reference orbit ``states`` (N, 6) that no satellite occupies, for ``render(chief=)``.
+
+        It is drawn in neutral dark grey: a dashed orbit line in the inertial view and a grey marker in the RIC view.
+        Names are unique across satellites and virtual chiefs.
+        """
+        self._check_new_name(name)
+        self._satellites.append(_Satellite(name, self._states("states", states), VIRTUAL_CHIEF_COLOR, virtual=True))
 
     def render(
         self,
+        chief: str | None = None,
         *,
+        show_sun: bool = True,
         observations: Sequence[tuple[str, str]] | None = None,
         plots: bool = True,
         max_frames: int = 1000,
     ) -> go.Figure:
         """Render the scene as a plotly figure with one animation frame per shown time.
+
+        ``chief`` names a satellite or virtual chief; the figure then adds a RIC view about it beside the inertial one,
+        with every other satellite and virtual chief drawn relative to it and a Sun vector from the origin, which
+        ``show_sun`` sets visible or hidden at the start (the page has a toggle).
 
         Frames are thinned to at most ``max_frames`` (at least 2), always keeping the first and last time; lines keep
         every time in ``ts``. Each frame updates only the moving traces, and axis ranges are fixed from the whole run.
@@ -76,16 +98,22 @@ class Scene:
         observation, each with a time cursor; the readout always shows every stat's value at the current frame.
         ``plots=False`` drops the strips and keeps the readout.
         """
+        if chief is not None:
+            self._chief(chief)
         pairs = self._observations(observations)
         builder = FigureBuilder(self.epoch, self.ts, frame_indices(self.ts.size, max_frames))
         self._add_inertial(builder)
+        if chief is not None:
+            self._add_ric(builder, chief, show_sun)
         self._add_stats(builder, pairs, plots=plots)
         return builder.build()
 
     def write_html(
         self,
         path: str | PathLike[str],
+        chief: str | None = None,
         *,
+        show_sun: bool = True,
         observations: Sequence[tuple[str, str]] | None = None,
         plots: bool = True,
         max_frames: int = 1000,
@@ -96,7 +124,7 @@ class Scene:
         Takes ``render``'s options. plotly.js is embedded by default, so the page works offline;
         ``include_plotlyjs="cdn"`` loads it from the CDN instead, for a much smaller file.
         """
-        fig = self.render(observations=observations, plots=plots, max_frames=max_frames)
+        fig = self.render(chief, show_sun=show_sun, observations=observations, plots=plots, max_frames=max_frames)
         fig.write_html(
             path,
             include_plotlyjs=include_plotlyjs,
@@ -122,7 +150,7 @@ class Scene:
                     mode="lines",
                     name=sat.name,
                     legendgroup=sat.name,
-                    line={"color": sat.color, "width": 2},
+                    line={"color": sat.color, "width": 2, "dash": "dash" if sat.virtual else "solid"},
                     scene=scene,
                     hoverinfo="skip",
                 )
@@ -141,9 +169,10 @@ class Scene:
 
     def _observations(self, observations: Sequence[tuple[str, str]] | None) -> list[tuple[_Satellite, _Satellite]]:
         """The (observer, target) satellites; by default every ordered pair of satellites (never a virtual chief)."""
+        satellites = [sat for sat in self._satellites if not sat.virtual]
         if observations is None:
-            return [(a, b) for a in self._satellites for b in self._satellites if a is not b]
-        by_name = {sat.name: sat for sat in self._satellites}
+            return [(a, b) for a in satellites for b in satellites if a is not b]
+        by_name = {sat.name: sat for sat in satellites}
         pairs = []
         for observer, target in observations:
             for name in (observer, target):
@@ -189,6 +218,94 @@ class Scene:
         for label, color, values in angles:
             builder.add_static(_stat_line(label, elapsed, values, color, angle_axes))
         _add_cursor(builder, elapsed, angle_axes, (0.0, 180.0))
+
+    def _add_ric(self, builder: FigureBuilder, chief_name: str, show_sun: bool) -> None:
+        """The RIC view about the chief: x = I, y = C, z = R, so radial points up."""
+        scene = "scene2"
+        chief = self._chief(chief_name)
+        builder.add_scene(
+            scene, f"RIC about {chief.name}", ("I (in-track) [km]", "C (cross-track) [km]", "R (radial) [km]")
+        )
+        origin = np.zeros((1, 3))
+        builder.contain(scene, origin)
+        extent = 0.0  # the farthest any relative position gets from the chief
+        builder.add_static(
+            go.Scatter3d(
+                x=origin[:, 0],
+                y=origin[:, 1],
+                z=origin[:, 2],
+                mode="markers",
+                name=chief.name,
+                legendgroup=chief.name,
+                showlegend=False,
+                marker={"color": chief.color, "size": 6},
+                scene=scene,
+            )
+        )
+        for sat in self._satellites:
+            if sat is chief:
+                continue
+            rel = ric_relative_position(chief.truth, sat.truth[:, :3])[:, _RIC_AXES]
+            builder.contain(scene, rel)
+            extent = max(extent, float(np.linalg.norm(rel, axis=1).max()))
+            builder.add_static(
+                go.Scatter3d(
+                    x=rel[:, 0],
+                    y=rel[:, 1],
+                    z=rel[:, 2],
+                    mode="lines",
+                    name=sat.name,
+                    legendgroup=sat.name,
+                    showlegend=False,
+                    line={"color": sat.color, "width": 2, "dash": "dash" if sat.virtual else "solid"},
+                    scene=scene,
+                    hoverinfo="skip",
+                )
+            )
+            builder.add_moving(
+                go.Scatter3d(
+                    mode="markers",
+                    name=sat.name,
+                    legendgroup=sat.name,
+                    showlegend=False,
+                    marker={"color": sat.color, "size": 5},
+                    scene=scene,
+                ),
+                point_at(rel),
+            )
+        # The Sun vector: the Sun's direction in the chief's RIC axes at every time, as long as the farthest relative
+        # position (1 km when nothing else is drawn) so it is neither lost nor dominant. The page's Sun toggle finds
+        # it by its meta tag.
+        tips = (extent or 1.0) * vector_to_ric(chief.truth, sun_direction(self.epoch, self.ts))[:, _RIC_AXES]
+        builder.contain(scene, tips)
+
+        def sun_at(k: int) -> dict[str, list[float]]:
+            return {"x": [0.0, tips[k, 0]], "y": [0.0, tips[k, 1]], "z": [0.0, tips[k, 2]]}
+
+        builder.add_moving(
+            go.Scatter3d(
+                mode="lines",
+                name="Sun",
+                line={"color": SUN_COLOR, "width": 6},
+                visible=show_sun,
+                meta=SUN_META,
+                hoverinfo="skip",
+                scene=scene,
+            ),
+            sun_at,
+        )
+
+    def _check_new_name(self, name: str) -> None:
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"satellite name must be a non-empty str, got {name!r}")
+        if any(sat.name == name for sat in self._satellites):
+            raise ValueError(f"a satellite or virtual chief named {name!r} is already in the scene")
+
+    def _chief(self, name: str) -> _Satellite:
+        for sat in self._satellites:
+            if sat.name == name:
+                return sat
+        raise ValueError(f"chief {name!r} is not a satellite or virtual chief in the scene")
 
     def _states(self, label: str, states: ArrayLike) -> F64:
         arr = np.array(states, dtype=np.float64)
@@ -243,6 +360,12 @@ def _add_cursor(builder: FigureBuilder, elapsed: F64, axes: tuple[str, str], y_r
         update,
     )
 
+
+SUN_COLOR = "#B8860B"  # dark goldenrod: reads as the Sun without matching the palette's orange
+SUN_META = "tag-viz-sun"  # the Sun trace's meta, which control_bar.js looks up for the page toggle
+
+# RIC components (R, I, C) in plot order: x = I, y = C, z = R.
+_RIC_AXES = [1, 2, 0]
 
 EARTH_COLOR = "#dfe6ee"  # pale grey-blue, so it never competes with the first satellite's blue
 
