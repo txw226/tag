@@ -21,17 +21,28 @@ from tag.propagation import (
     sun_direction,
     vector_to_ric,
 )
-from tag.propagation._types import F64
 from tag.propagation.epoch import calendar_epoch_utc
 from tag.viz._figure import FigureBuilder, TraceUpdate, frame_indices, point_at
+from tag.viz._types import F64
 
 # Okabe–Ito without yellow (too pale on white), assigned in the order satellites are added, cycling.
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9")
 VIRTUAL_CHIEF_COLOR = "#555555"  # neutral dark grey, never a palette colour
+BUBBLE_OPACITY = 0.2  # translucent, so markers inside stay visible
+# Range lines belong to a pair, not one satellite, so they take their own (grey-to-black) colours.
+STAT_COLORS = ("#222222", "#777777", "#444444", "#999999")
+SUN_COLOR = "#B8860B"  # dark goldenrod: reads as the Sun without matching the palette's orange
+SUN_META = "tag-viz-sun"  # the Sun trace's meta, which control_bar.js looks up for the page toggle
+
+# RIC components (R, I, C) in plot order: x = I, y = C, z = R.
+_RIC_AXES = [1, 2, 0]
+EARTH_COLOR = "#dfe6ee"  # pale grey-blue, so it never competes with the first satellite's blue
 
 
 @dataclass(frozen=True)
-class _Satellite:
+class _Member:
+    """A scene member: a satellite or a virtual chief, with the states the scene draws for it."""
+
     name: str
     truth: F64 | None  # (N, 6) ECI states
     color: str
@@ -67,7 +78,7 @@ class Scene:
         self.ts: F64 = Ephemeris(self.epoch, ts_arr, np.full((ts_arr.size, 6), np.nan)).ts
         if self.ts.size == 0:
             raise ValueError("ts must not be empty")
-        self._satellites: list[_Satellite] = []
+        self._satellites: list[_Member] = []
 
     def add(
         self,
@@ -100,7 +111,7 @@ class Scene:
             est_arr, cov_arr = est.eci_states, est.covariances
         n_colored = sum(not sat.virtual for sat in self._satellites)
         self._satellites.append(
-            _Satellite(
+            _Member(
                 name,
                 truth_arr,
                 color or PALETTE[n_colored % len(PALETTE)],
@@ -118,7 +129,7 @@ class Scene:
         """
         self._check_new_name(name, "virtual chief")
         vc_states = self._ephemeris(f"virtual chief {name!r} states", states).eci_states
-        self._satellites.append(_Satellite(name, vc_states, VIRTUAL_CHIEF_COLOR, virtual=True))
+        self._satellites.append(_Member(name, vc_states, VIRTUAL_CHIEF_COLOR, virtual=True))
 
     def render(
         self,
@@ -147,7 +158,7 @@ class Scene:
         ``plots=False`` drops the strips and keeps the readout.
         """
         if chief is not None:
-            self._chief(chief)
+            self._by_name(chief)
         if not (np.isfinite(sigma) and sigma > 0.0):
             raise ValueError(f"sigma must be positive and finite, got {sigma}")
         pairs = self._observations(observations)
@@ -195,23 +206,11 @@ class Scene:
         for sat in self._satellites:
             r = sat.states[:, :3]
             builder.contain(scene, r)
-            builder.add_static(
-                go.Scatter3d(
-                    x=r[:, 0],
-                    y=r[:, 1],
-                    z=r[:, 2],
-                    mode="lines",
-                    name=sat.name,
-                    legendgroup=sat.name,
-                    line={"color": sat.color, "width": 2, "dash": "dash" if sat.virtual else "solid"},
-                    scene=scene,
-                    hoverinfo="skip",
-                )
-            )
+            builder.add_static(_orbit_line(sat, scene, r))
             for states, symbol in sat.markers():
                 builder.add_moving(_marker(sat, scene, symbol), point_at(states[:, :3]))
 
-    def _observations(self, observations: Sequence[tuple[str, str]] | None) -> list[tuple[_Satellite, _Satellite]]:
+    def _observations(self, observations: Sequence[tuple[str, str]] | None) -> list[tuple[_Member, _Member]]:
         """The (observer, target) satellites; by default every ordered pair of satellites (never a virtual chief)."""
         satellites = [sat for sat in self._satellites if not sat.virtual]
         if observations is None:
@@ -227,7 +226,7 @@ class Scene:
             pairs.append((by_name[observer], by_name[target]))
         return pairs
 
-    def _add_stats(self, builder: FigureBuilder, pairs: list[tuple[_Satellite, _Satellite]], *, plots: bool) -> None:
+    def _add_stats(self, builder: FigureBuilder, pairs: list[tuple[_Member, _Member]], *, plots: bool) -> None:
         """Range per unordered pair and sun angle per observation: strips with time cursors (if ``plots``) and readout."""
         if not pairs:
             return
@@ -236,13 +235,13 @@ class Scene:
             key = frozenset((observer.name, target.name))
             if key not in ranges:
                 label = f"{observer.name}–{target.name}"
-                ranges[key] = label, inter_satellite_range(_stats_position(observer), _stats_position(target))
+                ranges[key] = label, inter_satellite_range(observer.states[:, :3], target.states[:, :3])
         sun = sun_direction(self.epoch, self.ts)
         angles = [
             (
                 f"{observer.name}→{target.name}",
                 observer.color,
-                np.degrees(sun_angle(_stats_position(observer), _stats_position(target), sun)),
+                np.degrees(sun_angle(observer.states[:, :3], target.states[:, :3], sun)),
             )
             for observer, target in pairs
         ]
@@ -254,11 +253,11 @@ class Scene:
             return
         elapsed = self.ts - self.ts[0]
         finite = np.concatenate([values[np.isfinite(values)] for _, values in ranges.values()])
-        top = 1.05 * float(finite.max()) if finite.size else 1.0
-        range_axes = builder.add_strip("range [km]", (0.0, top or 1.0))
+        range_y = (0.0, (1.05 * float(finite.max()) if finite.size else 0.0) or 1.0)
+        range_axes = builder.add_strip("range [km]", range_y)
         for j, (label, values) in enumerate(ranges.values()):
             builder.add_static(_stat_line(label, elapsed, values, STAT_COLORS[j % len(STAT_COLORS)], range_axes))
-        _add_cursor(builder, elapsed, range_axes, (0.0, top or 1.0))
+        _add_cursor(builder, elapsed, range_axes, range_y)
         angle_axes = builder.add_strip("sun angle [deg]", (0.0, 180.0))
         for label, color, values in angles:
             builder.add_static(_stat_line(label, elapsed, values, color, angle_axes))
@@ -267,7 +266,7 @@ class Scene:
     def _add_ric(self, builder: FigureBuilder, chief_name: str, sigma: float, show_sun: bool) -> None:
         """The RIC view about the chief: x = I, y = C, z = R, so radial points up."""
         scene = "scene2"
-        chief = self._chief(chief_name)
+        chief = self._by_name(chief_name)
         builder.add_scene(
             scene, f"RIC about {chief.name}", ("I (in-track) [km]", "C (cross-track) [km]", "R (radial) [km]")
         )
@@ -291,20 +290,7 @@ class Scene:
         for sat in self._satellites:
             if sat is not chief:
                 rel = ric_relative_position(frame, sat.states[:, :3])[:, _RIC_AXES]
-                builder.add_static(
-                    go.Scatter3d(
-                        x=rel[:, 0],
-                        y=rel[:, 1],
-                        z=rel[:, 2],
-                        mode="lines",
-                        name=sat.name,
-                        legendgroup=sat.name,
-                        showlegend=False,
-                        line={"color": sat.color, "width": 2, "dash": "dash" if sat.virtual else "solid"},
-                        scene=scene,
-                        hoverinfo="skip",
-                    )
-                )
+                builder.add_static(_orbit_line(sat, scene, rel, showlegend=False))
             # Every marker except whichever states define the frame (the chief's own sit at the origin): for a chief
             # with truth and estimate, its open marker shows the estimate's offset from its truth.
             for states, symbol in sat.markers():
@@ -338,7 +324,7 @@ class Scene:
             sun_at,
         )
 
-    def _add_bubble(self, builder: FigureBuilder, scene: str, sat: _Satellite, frame: F64, sigma: float) -> float:
+    def _add_bubble(self, builder: FigureBuilder, scene: str, sat: _Member, frame: F64, sigma: float) -> float:
         """The covariance bubble: the estimate's position ellipsoid in the frame's RIC axes, scaled by ``sigma``.
 
         A fixed triangulated unit sphere is mapped through sigma · V · diag(√λ) (P = V diag(λ) Vᵀ in plot axes) onto
@@ -389,11 +375,11 @@ class Scene:
         if any(sat.name == name for sat in self._satellites):
             raise ValueError(f"a satellite or virtual chief named {name!r} is already in the scene")
 
-    def _chief(self, name: str) -> _Satellite:
+    def _by_name(self, name: str) -> _Member:
         for sat in self._satellites:
             if sat.name == name:
                 return sat
-        raise ValueError(f"chief {name!r} is not a satellite or virtual chief in the scene")
+        raise ValueError(f"no satellite or virtual chief named {name!r} in the scene")
 
     def _ephemeris(
         self, what: str, states: ArrayLike, covariance: ArrayLike | None = None, *, every_row: bool = True
@@ -410,18 +396,6 @@ class Scene:
         if every_row and missing.any():
             raise ValueError(f"{what}: state row {int(np.argmax(missing))} must be finite (it needs every state)")
         return eph
-
-
-BUBBLE_OPACITY = 0.2  # translucent, so markers inside stay visible
-
-
-def _stats_position(sat: _Satellite) -> F64:
-    """The positions (N, 3) a satellite's stats are computed from: its truth, else its estimate (NaN rows where none)."""
-    return sat.states[:, :3]
-
-
-# Range lines belong to a pair, not one satellite, so they take their own (grey-to-black) colours.
-STAT_COLORS = ("#222222", "#777777", "#444444", "#999999")
 
 
 def _reading(value: float, spec: str, unit: str) -> str:
@@ -463,18 +437,27 @@ def _add_cursor(builder: FigureBuilder, elapsed: F64, axes: tuple[str, str], y_r
     )
 
 
-SUN_COLOR = "#B8860B"  # dark goldenrod: reads as the Sun without matching the palette's orange
-SUN_META = "tag-viz-sun"  # the Sun trace's meta, which control_bar.js looks up for the page toggle
-
-# RIC components (R, I, C) in plot order: x = I, y = C, z = R.
-_RIC_AXES = [1, 2, 0]
-
-
 def _symbol(truth: bool) -> str:
     return "circle" if truth else "circle-open"
 
 
-def _marker(sat: _Satellite, scene: str, symbol: str) -> go.Scatter3d:
+def _orbit_line(sat: _Member, scene: str, points: F64, *, showlegend: bool = True) -> go.Scatter3d:
+    """The satellite's path through ``points`` (N, 3) at full resolution: dashed for a virtual chief."""
+    return go.Scatter3d(
+        x=points[:, 0],
+        y=points[:, 1],
+        z=points[:, 2],
+        mode="lines",
+        name=sat.name,
+        legendgroup=sat.name,
+        showlegend=showlegend,
+        line={"color": sat.color, "width": 2, "dash": "dash" if sat.virtual else "solid"},
+        scene=scene,
+        hoverinfo="skip",
+    )
+
+
+def _marker(sat: _Member, scene: str, symbol: str) -> go.Scatter3d:
     return go.Scatter3d(
         mode="markers",
         name=sat.name,
@@ -517,9 +500,6 @@ def _farthest(points: F64) -> float:
     norms = np.linalg.norm(points, axis=-1)
     norms = norms[np.isfinite(norms)]
     return float(norms.max()) if norms.size else 0.0
-
-
-EARTH_COLOR = "#dfe6ee"  # pale grey-blue, so it never competes with the first satellite's blue
 
 
 def _earth(n_lat: int = 37, n_lon: int = 73) -> go.Surface:

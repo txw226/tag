@@ -13,7 +13,9 @@ from typing import Any
 import numpy as np
 import plotly.graph_objects as go
 
-from tag.propagation._types import F64
+from tag.viz._types import F64
+
+STRIPS_HEIGHT = 0.4  # fraction of the figure's height below the 3D scenes when there are strips
 
 # Fields a moving trace resends per frame, as plotly trace properties (e.g. {"x": [...], "y": [...], "z": [...]}).
 type TraceUpdate = dict[str, Any]
@@ -179,9 +181,6 @@ class FigureBuilder:
                 "autorange": False,
                 "title": {"text": strip.title},
             }
-
-
-STRIPS_HEIGHT = 0.4  # fraction of the figure's height below the 3D scenes when there are strips
 
 
 def _scene_layout(scene: _Scene3D, x_domain: tuple[float, float], y_domain: tuple[float, float]) -> dict[str, Any]:
