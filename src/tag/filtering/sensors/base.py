@@ -1,8 +1,9 @@
 """Measurement models shared by the simulations and the filters.
 
 Conventions:
-    * Position is at state indices 0 and 1 (``x[:2] = [x, y]``); any further
-      state entries are ignored, and Jacobians are zero-padded to ``len(x)``.
+    * Position is at state indices 0 and 1 (``x[:2] = [x, y]``), or 0 to 2 for a
+      3D sensor such as ``GnssPosition(dim=3)``; any further state entries are
+      ignored, and Jacobians are zero-padded to ``len(x)``.
     * ``measure_series`` returns NaN rows for steps without a measurement
       (off-rate or not visible); the filters skip those rows.
 """
@@ -66,9 +67,9 @@ class Sensor(ABC):
         return z
 
     def _pad(self, J: NDArray, x: NDArray) -> NDArray:
-        """Embed a Jacobian w.r.t. position (m, 2) into one w.r.t. the full state."""
+        """Embed a Jacobian w.r.t. position (m, 2), or (m, 3) in 3D, into one w.r.t. the full state."""
         H = np.zeros((self.m, len(x)))
-        H[:, :2] = J
+        H[:, : J.shape[1]] = J
         return H
 
     def __repr__(self) -> str:

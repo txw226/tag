@@ -9,17 +9,21 @@ from tag.filtering.sensors.base import Sensor
 
 
 class GnssPosition(Sensor):
-    """Position fix z = [x, y] with independent noise ``std`` per axis.
+    """Position fix z = [x, y] (``dim=2``) or z = [x, y, z] (``dim=3``, position at
+    state indices 0 to 2) with independent noise ``std`` per axis.
 
     Linear (H = [I 0]) but usually slow: ``every=10`` gives 2 Hz at a 20 Hz
     filter rate. Blank rows of its series to NaN to simulate an outage.
     """
 
-    def __init__(self, std: float, every: int = 10, name: str = "GNSS") -> None:
-        super().__init__([std, std], every, name)
+    def __init__(self, std: float, every: int = 10, name: str = "GNSS", dim: int = 2) -> None:
+        if dim not in (2, 3):
+            raise ValueError(f"dim must be 2 or 3, got {dim}")
+        super().__init__([std] * dim, every, name)
+        self.dim = dim
 
     def h(self, x: NDArray) -> NDArray:
-        return np.array(x[:2], dtype=float)
+        return np.array(x[: self.dim], dtype=float)
 
     def H_jac(self, x: NDArray) -> NDArray:
-        return self._pad(np.eye(2), x)
+        return self._pad(np.eye(self.dim), x)
