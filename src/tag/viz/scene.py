@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from importlib.resources import files
 from os import PathLike
-from typing import Literal
+from typing import Literal, TypedDict, Unpack
 
 import numpy as np
 import plotly.graph_objects as go
@@ -37,6 +37,16 @@ SUN_META = "tag-viz-sun"  # the Sun trace's meta, which control_bar.js looks up 
 # RIC components (R, I, C) in plot order: x = I, y = C, z = R.
 _RIC_AXES = [1, 2, 0]
 EARTH_COLOR = "#dfe6ee"  # pale grey-blue, so it never competes with the first satellite's blue
+
+
+class RenderOptions(TypedDict, total=False):
+    """``Scene.render``'s keyword options, which ``Scene.write_html`` forwards; documented on ``render``."""
+
+    sigma: float
+    show_sun: bool
+    observations: Sequence[tuple[str, str]] | None
+    plots: bool
+    max_frames: int
 
 
 @dataclass(frozen=True)
@@ -174,21 +184,15 @@ class Scene:
         path: str | PathLike[str],
         chief: str | None = None,
         *,
-        sigma: float = 1.0,
-        show_sun: bool = True,
-        observations: Sequence[tuple[str, str]] | None = None,
-        plots: bool = True,
-        max_frames: int = 1000,
         include_plotlyjs: bool | Literal["cdn"] = True,
+        **options: Unpack[RenderOptions],
     ) -> None:
         """Write the rendered scene as one HTML page with the tag.viz control bar.
 
-        Takes ``render``'s options. plotly.js is embedded by default, so the page works offline;
-        ``include_plotlyjs="cdn"`` loads it from the CDN instead, for a much smaller file.
+        Takes ``render``'s ``chief`` and keyword ``options`` (``RenderOptions``). plotly.js is embedded by default, so
+        the page works offline; ``include_plotlyjs="cdn"`` loads it from the CDN instead, for a much smaller file.
         """
-        fig = self.render(
-            chief, sigma=sigma, show_sun=show_sun, observations=observations, plots=plots, max_frames=max_frames
-        )
+        fig = self.render(chief, **options)
         fig.write_html(
             path,
             include_plotlyjs=include_plotlyjs,
