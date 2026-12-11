@@ -1,0 +1,151 @@
+import numpy as np
+import pytest
+
+from tag.propagation import (
+    TwoBodyOrbit,
+    covariance_to_ric,
+    ric_basis,
+    ric_relative_position,
+    vector_from_ric,
+    vector_to_ric,
+)
+
+# A Molniya-like eccentric, inclined chief state (km, km/s), away from perigee.
+CHIEF = np.array([-1500.0, 7200.0, 3100.0, -6.1, -1.9, 3.4])
+
+
+def test_basis_is_orthonormal_and_right_handed() -> None:
+    b = ric_basis(CHIEF)
+    assert b.shape == (3, 3)
+    np.testing.assert_allclose(b @ b.T, np.eye(3), atol=1e-15)
+    assert np.linalg.det(b) == pytest.approx(1.0, abs=1e-15)
+    r, v = CHIEF[:3], CHIEF[3:]
+    h = np.cross(r, v)
+    np.testing.assert_allclose(b[0], r / np.linalg.norm(r), atol=1e-15)
+    np.testing.assert_allclose(b[2], h / np.linalg.norm(h), atol=1e-15)
+    assert b[1] @ v > 0  # in-track points along the motion
+
+
+def test_chief_relative_position_is_zero() -> None:
+    np.testing.assert_array_equal(ric_relative_position(CHIEF, CHIEF[:3]), np.zeros(3))
+
+
+def test_radial_offset_is_pure_r_and_normal_offset_is_pure_c() -> None:
+    r, v = CHIEF[:3], CHIEF[3:]
+    radial = r / np.linalg.norm(r)
+    normal = np.cross(r, v) / np.linalg.norm(np.cross(r, v))
+    np.testing.assert_allclose(ric_relative_position(CHIEF, r + 2.5 * radial), [2.5, 0, 0], atol=1e-11)
+    np.testing.assert_allclose(ric_relative_position(CHIEF, r - 0.7 * normal), [0, 0, -0.7], atol=1e-11)
+
+
+def test_offset_along_velocity_of_a_circular_chief_is_pure_i() -> None:
+    chief = [7000.0, 0.0, 0.0, 0.0, 5.0, 5.0]  # circular: v is perpendicular to r
+    np.testing.assert_allclose(ric_relative_position(chief, [7000.0, 3.0, 3.0]), [0, np.sqrt(18), 0], atol=1e-12)
+
+
+def test_vector_to_ric_and_back_round_trips() -> None:
+    sun = np.array([0.3, -0.8, 0.52])
+    in_ric = vector_to_ric(CHIEF, sun)
+    assert np.linalg.norm(in_ric) == pytest.approx(np.linalg.norm(sun), rel=1e-15)
+    np.testing.assert_allclose(vector_from_ric(CHIEF, in_ric), sun, atol=1e-15)
+
+
+def test_vector_to_ric_has_no_offset() -> None:
+    r = CHIEF[:3]
+    np.testing.assert_allclose(vector_to_ric(CHIEF, r), [np.linalg.norm(r), 0, 0], atol=1e-11)
+
+
+def _random_covariance(n: int, seed: int) -> np.ndarray:
+    a = np.random.default_rng(seed).normal(size=(n, n))
+    return a @ a.T + n * np.eye(n)
+
+
+@pytest.mark.parametrize("n", [3, 6])
+def test_covariance_rotation_preserves_trace_and_eigenvalues(n: int) -> None:
+    p = _random_covariance(n, seed=n)
+    p_ric = covariance_to_ric(CHIEF, p)
+    assert p_ric.shape == (n, n)
+    np.testing.assert_allclose(p_ric, p_ric.T, atol=1e-13)
+    assert np.trace(p_ric) == pytest.approx(np.trace(p), rel=1e-14)
+    np.testing.assert_allclose(np.linalg.eigvalsh(p_ric), np.linalg.eigvalsh(p), rtol=1e-13)
+
+
+@pytest.mark.parametrize("n", [3, 6])
+def test_covariance_diagonal_is_variance_along_each_basis_vector(n: int) -> None:
+    p = _random_covariance(n, seed=10 + n)
+    b = ric_basis(CHIEF)
+    diag = np.diag(covariance_to_ric(CHIEF, p))
+    for block in range(n // 3):
+        sub = p[3 * block : 3 * block + 3, 3 * block : 3 * block + 3]
+        for axis in range(3):
+            assert diag[3 * block + axis] == pytest.approx(b[axis] @ sub @ b[axis], rel=1e-14)
+
+
+def test_position_velocity_cross_covariance_is_rotated_on_both_sides() -> None:
+    # A velocity error perfectly correlated with an in-track position error stays in the I-I cross term.
+    chief = np.array([7000.0, 0.0, 0.0, 0.0, 7.5, 0.0])
+    s = np.zeros(6)
+    s[1], s[4] = 1.0, 0.01  # inertial y is in-track for this chief
+    p_ric = covariance_to_ric(chief, np.outer(s, s))
+    expected = np.zeros((6, 6))
+    expected[1, 1], expected[1, 4], expected[4, 1], expected[4, 4] = 1.0, 0.01, 0.01, 1e-4
+    np.testing.assert_allclose(p_ric, expected, atol=1e-15)
+
+
+def _chief_ephemeris() -> np.ndarray:
+    return TwoBodyOrbit(CHIEF).propagate_many(np.linspace(0.0, 20000.0, 7))
+
+
+def test_batched_results_equal_per_row_results() -> None:
+    chiefs = _chief_ephemeris()
+    rng = np.random.default_rng(1)
+    positions = chiefs[:, :3] + rng.normal(size=(7, 3))
+    vectors = rng.normal(size=(7, 3))
+    covs = np.stack([_random_covariance(6, seed=k) for k in range(7)])
+    bases = ric_basis(chiefs)
+    rel = ric_relative_position(chiefs, positions)
+    to = vector_to_ric(chiefs, vectors)
+    back = vector_from_ric(chiefs, vectors)
+    rotated = covariance_to_ric(chiefs, covs)
+    rotated3 = covariance_to_ric(chiefs, covs[:, :3, :3])
+    for k in range(7):
+        np.testing.assert_array_equal(bases[k], ric_basis(chiefs[k]))
+        np.testing.assert_array_equal(rel[k], ric_relative_position(chiefs[k], positions[k]))
+        np.testing.assert_array_equal(to[k], vector_to_ric(chiefs[k], vectors[k]))
+        np.testing.assert_array_equal(back[k], vector_from_ric(chiefs[k], vectors[k]))
+        np.testing.assert_allclose(rotated[k], covariance_to_ric(chiefs[k], covs[k]), rtol=1e-15, atol=0)
+        np.testing.assert_allclose(rotated3[k], covariance_to_ric(chiefs[k], covs[k, :3, :3]), rtol=1e-15, atol=0)
+
+
+def test_one_chief_broadcasts_over_many_positions() -> None:
+    positions = CHIEF[:3] + np.random.default_rng(2).normal(size=(5, 3))
+    rel = ric_relative_position(CHIEF, positions)
+    assert rel.shape == (5, 3)
+    for k in range(5):
+        np.testing.assert_array_equal(rel[k], ric_relative_position(CHIEF, positions[k]))
+
+
+def test_nan_chief_row_gives_nan_not_an_error() -> None:
+    chiefs = _chief_ephemeris()
+    chiefs[2] = np.nan  # "no state at this time" in an ephemeris
+    rel = ric_relative_position(chiefs, chiefs[:, :3])
+    assert np.isnan(rel[2]).all()
+    assert np.isfinite(np.delete(rel, 2, axis=0)).all()
+
+
+@pytest.mark.parametrize("chief", [CHIEF[:3], np.zeros((2, 5))])
+def test_chief_must_be_a_state(chief: np.ndarray) -> None:
+    with pytest.raises(ValueError, match="chief"):
+        ric_basis(chief)
+
+
+@pytest.mark.parametrize("chief", [[0.0, 0, 0, 1, 0, 0], [7000.0, 0, 0, 7.5, 0, 0]])
+def test_degenerate_chief_is_rejected(chief: list[float]) -> None:
+    with pytest.raises(ValueError, match="r x v"):
+        ric_basis(chief)
+
+
+@pytest.mark.parametrize("shape", [(3,), (4, 4), (3, 6)])
+def test_covariance_must_be_3x3_or_6x6(shape: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match="covariances"):
+        covariance_to_ric(CHIEF, np.eye(*shape) if len(shape) == 2 else np.ones(shape))

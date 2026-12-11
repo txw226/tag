@@ -33,6 +33,7 @@ from tag.propagation._propagation import (
     osculating_to_mean,
     propagate_many,
 )
+from tag.propagation.ric import covariance_to_ric, ric_basis, ric_relative_position, vector_from_ric, vector_to_ric
 
 # The anomaly kinds the Keplerian converters accept.
 type AnomalyKind = Literal["mean", "true", "eccentric"]
@@ -58,10 +59,15 @@ __all__ = [
     "TwoBodyOrbit",
     "cartesian_to_equinoctial",
     "cartesian_to_keplerian",
+    "covariance_to_ric",
     "eccentric_anomaly",
     "equinoctial_to_cartesian",
     "keplerian_to_cartesian",
     "mean_to_osculating",
     "osculating_to_mean",
     "propagate_many",
+    "ric_basis",
+    "ric_relative_position",
+    "vector_from_ric",
+    "vector_to_ric",
 ]
