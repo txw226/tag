@@ -44,6 +44,7 @@ class _Moving:
 @dataclass
 class _Scene3D:
     title: str
+    axis_titles: tuple[str, str, str]
     points: list[F64] = field(default_factory=list)  # (k, 3) arrays the fixed ranges must contain
 
 
@@ -63,9 +64,11 @@ class FigureBuilder:
     _scenes: dict[str, _Scene3D] = field(default_factory=dict)
     _readout: list[dict[str, Any]] = field(default_factory=list)
 
-    def add_scene(self, name: str, title: str) -> None:
+    def add_scene(
+        self, name: str, title: str, axis_titles: tuple[str, str, str] = ("x [km]", "y [km]", "z [km]")
+    ) -> None:
         """Add a 3D scene (``"scene"``, ``"scene2"``, ...), laid out side by side in the order added."""
-        self._scenes[name] = _Scene3D(title)
+        self._scenes[name] = _Scene3D(title, axis_titles)
 
     def contain(self, scene: str, points: F64) -> None:
         """Make the scene's fixed, equal-span axis ranges contain ``points`` (..., 3); NaN rows are ignored."""
@@ -133,8 +136,8 @@ def _scene_layout(scene: _Scene3D, x_domain: tuple[float, float]) -> dict[str, A
     center = 0.5 * (lo + hi)
     half = 0.5 * 1.05 * float(np.max(hi - lo)) or 1.0
     layout: dict[str, Any] = {
-        f"{axis}axis": {"range": [c - half, c + half], "autorange": False, "title": {"text": f"{axis} [km]"}}
-        for axis, c in zip("xyz", center, strict=True)
+        f"{axis}axis": {"range": [c - half, c + half], "autorange": False, "title": {"text": title}}
+        for axis, c, title in zip("xyz", center, scene.axis_titles, strict=True)
     }
     layout["aspectmode"] = "cube"
     layout["domain"] = {"x": list(x_domain), "y": [0.0, 1.0]}
