@@ -87,3 +87,21 @@ def test_camera_geometry():
 def test_every_must_be_positive():
     with pytest.raises(ValueError, match="every"):
         GnssPosition(1.0, every=0)
+
+
+def test_3d_gnss_measures_xyz_and_pads_its_jacobian():
+    gnss = GnssPosition(std=0.01, every=1, dim=3)
+    x = np.array([7000.0, -1200.0, 300.0, 1.0, 7.5, 0.2])
+    np.testing.assert_array_equal(gnss.h(x), [7000.0, -1200.0, 300.0])
+    H = gnss.H_jac(x)
+    np.testing.assert_array_equal(H, np.hstack([np.eye(3), np.zeros((3, 3))]))
+    np.testing.assert_allclose(gnss.R, 1e-4 * np.eye(3))
+
+    z = gnss.measure_series(np.tile(x, (4000, 1)), np.random.default_rng(5))
+    assert z.shape == (4000, 3)
+    np.testing.assert_allclose((z - x[:3]).std(axis=0), 0.01, rtol=0.05)
+
+
+def test_gnss_dim_must_be_2_or_3():
+    with pytest.raises(ValueError, match="dim must be 2 or 3"):
+        GnssPosition(1.0, dim=1)
