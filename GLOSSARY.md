@@ -84,9 +84,17 @@ _Avoid_: Reference satellite, ghost
 A satellite flying in formation with a chief satellite. A word for prose only: in a relative view every satellite is simply drawn about the chief.
 _Avoid_: Follower, secondary
 
+**ECI**:
+Earth-centred inertial: the non-rotating frame centred on the Earth that orbit states, the Sun direction and every non-relative vector are given in (mean equator and equinox of date where it matters).
+_Avoid_: Inertial frame, inertial axes (say ECI)
+
 **RIC frame**:
 The rectilinear frame centred on the chief with axes R along the chief's position, C along its orbit normal (r × v) and I = C × R completing the triad (along the velocity for a circular orbit).
 _Avoid_: RSW, LVLH, Hill frame, RTN (same or similar frames under other names or axis orders)
+
+**RIC state**:
+A satellite's position and velocity relative to the chief as seen from the rotating RIC frame: the velocity is the rate of change of the RIC position, not the relative ECI velocity merely rotated into RIC axes. A satellite on a circular chief's orbit, offset only in phase, has a constant RIC position and zero RIC velocity.
+_Avoid_: Relative state (ambiguous about the velocity), LVLH state
 
 ### Observation geometry
 

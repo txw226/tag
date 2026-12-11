@@ -16,7 +16,7 @@ _SECONDS_PER_CENTURY = 36525.0 * 86400.0
 def sun_direction(epoch: datetime, ts: ArrayLike) -> F64:
     """Unit vector from the Earth's centre to the Sun at ``epoch`` plus ``ts`` seconds.
 
-    Earth-centred inertial axes (mean equator and equinox of date). Astronomical Almanac low-precision
+    ECI axes (mean equator and equinox of date). Astronomical Almanac low-precision
     solar position, with the coefficients of Vallado's Sun algorithm (*Fundamentals of Astrodynamics and
     Applications*, 2nd ed., 2001), good to about 0.01°; UTC stands in for UT1 and TT.
     A scalar ``ts`` gives shape (3,), a one-dimensional array of N times (N, 3); ``ts`` with more than one
