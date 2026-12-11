@@ -33,6 +33,18 @@ from tag.propagation._propagation import (
     osculating_to_mean,
     propagate_many,
 )
+from tag.propagation.ephemeris import Ephemeris, Satellite
+from tag.propagation.geometry import inter_satellite_range, sun_angle
+from tag.propagation.ric import (
+    covariance_to_ric,
+    eci_to_ric,
+    ric_basis,
+    ric_relative_position,
+    ric_to_eci,
+    vector_from_ric,
+    vector_to_ric,
+)
+from tag.propagation.sun import sun_direction
 
 # The anomaly kinds the Keplerian converters accept.
 type AnomalyKind = Literal["mean", "true", "eccentric"]
@@ -54,14 +66,26 @@ __all__ = [
     "KEP_I",
     "KEP_RAAN",
     "AnomalyKind",
+    "Ephemeris",
     "HyperbolicOrbitError",
+    "Satellite",
     "TwoBodyOrbit",
     "cartesian_to_equinoctial",
     "cartesian_to_keplerian",
+    "covariance_to_ric",
     "eccentric_anomaly",
+    "eci_to_ric",
     "equinoctial_to_cartesian",
+    "inter_satellite_range",
     "keplerian_to_cartesian",
     "mean_to_osculating",
     "osculating_to_mean",
     "propagate_many",
+    "ric_basis",
+    "ric_relative_position",
+    "ric_to_eci",
+    "sun_angle",
+    "sun_direction",
+    "vector_from_ric",
+    "vector_to_ric",
 ]

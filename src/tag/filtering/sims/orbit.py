@@ -1,6 +1,6 @@
 """A satellite on a two-body orbit, tracked by 3D position fixes.
 
-State: [x, y, z, vx, vy, vz] in km and km/s (inertial frame), time in s, with
+State: [x, y, z, vx, vy, vz] in km and km/s (ECI), time in s, with
 ``mu`` in km^3/s^2 (default ``EARTH_MU``).
 
 The truth follows two-body motion plus a random acceleration held constant

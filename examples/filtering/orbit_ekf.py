@@ -6,6 +6,8 @@ in metres instead of km: the update it gives leaves a hyperbolic orbit, which th
 ``accept_posterior`` hook rejects (a rejected update), so the filter keeps its prior and
 carries on instead of failing at the next predict.
 
+The first fix is at the calendar epoch 2026-12-11 12:00 UTC; times are shown in UTC.
+
 Run:  uv run python examples/filtering/orbit_ekf.py [--seed N] [--outlier-step K] [--no-show]
 Writes examples/filtering/out/orbit_ekf.html.
 """
@@ -13,6 +15,7 @@ Writes examples/filtering/out/orbit_ekf.html.
 from __future__ import annotations
 
 import argparse
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +26,7 @@ from plotly.subplots import make_subplots
 from tag.filtering.sims.orbit import make_filter, simulate
 from tag.propagation import EARTH_MU, TwoBodyOrbit, keplerian_to_cartesian
 
+EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)  # calendar epoch of the first fix
 DT = 10.0  # s, one fix every 10 s
 ACCEL_STD = 1e-6  # km/s^2 (1 mm/s^2), unmodelled accelerations
 POS_STD = 0.01  # km (10 m) per axis
@@ -53,6 +57,8 @@ def main() -> None:
     res = ekf.filter(zs)
 
     t, truth = run.t[1:], run.truth[1:]
+    # UTC times for the axes (naive datetime64, which plotly draws as given).
+    when = np.datetime64(EPOCH.replace(tzinfo=None), "ms") + np.round(1e3 * t).astype("timedelta64[ms]")
     est, P = res.x_post, res.P_post
     sig = np.sqrt(np.diagonal(P, axis1=1, axis2=2))
     err = est - truth
@@ -64,7 +70,7 @@ def main() -> None:
     open_loop = TwoBodyOrbit(np.concatenate([run.measurements[0], LEO[3:]])).propagate_many(t)
     e_nees = nees(truth, est, P)
     lo, hi = chi2_bounds(6, prob=0.95)
-    print(f"steps: {len(run.t)}  arc: {run.t[-1] / 60:.1f} min (one orbit)")
+    print(f"epoch: {EPOCH:%Y-%m-%d %H:%M} UTC  steps: {len(run.t)}  arc: {run.t[-1] / 60:.1f} min (one orbit)")
     print(
         f"position RMSE  fixes: {1e3 * rmse(zs[good] - truth[good, :3]):.1f} m   "
         f"EKF: {1e3 * rmse(err[:, :3]):.1f} m   open-loop two-body: {1e3 * rmse(open_loop[:, :3] - truth[:, :3]):.0f} m"
@@ -124,10 +130,10 @@ def main() -> None:
     for offset, col, unit in ((0, 1, "m"), (3, 2, "m/s")):
         for i, axis in enumerate("xyz"):
             color = COLORS[axis]
-            band(fig, t, np.zeros_like(t), 1e3 * sig[:, offset + i], color, f"±2σ {axis}", 2, col)
+            band(fig, when, np.zeros_like(t), 1e3 * sig[:, offset + i], color, f"±2σ {axis}", 2, col)
             fig.add_trace(
                 go.Scatter(
-                    x=t,
+                    x=when,
                     y=1e3 * err[:, offset + i],
                     mode="lines",
                     name=f"{'' if offset == 0 else 'v'}{axis} error ({unit})",
@@ -139,12 +145,12 @@ def main() -> None:
 
     # 4. NEES with χ² bounds and the rejected update(s)
     fig.add_trace(
-        go.Scatter(x=t, y=e_nees, mode="lines", name="NEES", line={"color": COLORS["kf"], "width": 1}), row=3, col=1
+        go.Scatter(x=when, y=e_nees, mode="lines", name="NEES", line={"color": COLORS["kf"], "width": 1}), row=3, col=1
     )
     for bound in (lo, hi):  # traces, not add_hline, which fails on a figure with a 3D scene
         fig.add_trace(
             go.Scatter(
-                x=t[[0, -1]],
+                x=when[[0, -1]],
                 y=[bound, bound],
                 mode="lines",
                 line={"color": COLORS["truth"], "dash": "dash", "width": 1},
@@ -156,7 +162,7 @@ def main() -> None:
         )
     fig.add_trace(
         go.Scatter(
-            x=t[rejected],
+            x=when[rejected],
             y=e_nees[rejected],
             mode="markers",
             name="rejected update",
@@ -166,15 +172,15 @@ def main() -> None:
         col=1,
     )
 
-    fig.update_xaxes(title_text="t (s)", row=2, col=1)
+    fig.update_xaxes(title_text="time (UTC)", row=2, col=1)
     fig.update_yaxes(title_text="error (m)", row=2, col=1)
-    fig.update_xaxes(title_text="t (s)", row=2, col=2)
+    fig.update_xaxes(title_text="time (UTC)", row=2, col=2)
     fig.update_yaxes(title_text="error (m/s)", row=2, col=2)
-    fig.update_xaxes(title_text="t (s)", row=3, col=1)
+    fig.update_xaxes(title_text="time (UTC)", row=3, col=1)
     fig.update_yaxes(title_text="NEES", type="log", row=3, col=1)
     fig.update_scenes(aspectmode="data")
     fig.update_layout(
-        title=f"Orbit determination EKF: LEO, 3D fixes ({1e3 * POS_STD:.0f} m). "
+        title=f"Orbit determination EKF: LEO from {EPOCH:%Y-%m-%d %H:%M} UTC, 3D fixes ({1e3 * POS_STD:.0f} m). "
         f"Position RMSE {1e3 * rmse(zs[good] - truth[good, :3]):.1f} m → {1e3 * rmse(err[:, :3]):.1f} m",
         template="plotly_white",
         height=1300,
