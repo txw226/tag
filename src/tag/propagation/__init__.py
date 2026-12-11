@@ -33,6 +33,7 @@ from tag.propagation._propagation import (
     osculating_to_mean,
     propagate_many,
 )
+from tag.propagation.epoch import sun_direction
 
 # The anomaly kinds the Keplerian converters accept.
 type AnomalyKind = Literal["mean", "true", "eccentric"]
@@ -64,4 +65,5 @@ __all__ = [
     "mean_to_osculating",
     "osculating_to_mean",
     "propagate_many",
+    "sun_direction",
 ]
