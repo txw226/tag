@@ -47,7 +47,7 @@ A spacecraft's identity (its name, and later its fixed properties), never its st
 
 **Ephemeris**:
 A satellite's states over a time grid, with covariances when it is an estimate. Held beside the satellite, not inside it.
-_Avoid_: Trajectory, track (a filtering term for fixes attributed to one object), history
+_Avoid_: Track (a filtering term for fixes attributed to one object)
 
 **Hyperbolic orbit**:
 An orbit with eccentricity ≥ 1, i.e. one that escapes. Outside the propagator's domain.

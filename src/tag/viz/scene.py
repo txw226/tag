@@ -53,8 +53,12 @@ class RenderOptions(TypedDict, total=False):
 
 
 @dataclass(frozen=True)
-class _Member:
-    """A scene member: a satellite or a virtual chief, with the states the scene draws for it."""
+class _Satellite:
+    """A satellite or virtual chief in the scene, with the states the scene draws for it.
+
+    Unlike `tag.propagation.Satellite` (identity only), this record holds states: tag.viz is a one-off
+    post-processing call, so keeping them together here is deliberate.
+    """
 
     name: str
     truth: F64 | None  # (N, 6) ECI states
@@ -91,7 +95,7 @@ class Scene:
         self.ts: F64 = Ephemeris(self.epoch, ts_arr, np.full((ts_arr.size, 6), np.nan)).ts
         if self.ts.size == 0:
             raise ValueError("ts must not be empty")
-        self._satellites: list[_Member] = []
+        self._satellites: list[_Satellite] = []
 
     def add(
         self,
@@ -124,7 +128,7 @@ class Scene:
             est_arr, cov_arr = est.eci_states, est.covariances
         n_colored = sum(not sat.virtual for sat in self._satellites)
         self._satellites.append(
-            _Member(
+            _Satellite(
                 name,
                 truth_arr,
                 color or PALETTE[n_colored % len(PALETTE)],
@@ -142,7 +146,7 @@ class Scene:
         """
         self._check_new_name(name, "virtual chief")
         vc_states = self._ephemeris(f"virtual chief {name!r} states", states).eci_states
-        self._satellites.append(_Member(name, vc_states, VIRTUAL_CHIEF_COLOR, virtual=True))
+        self._satellites.append(_Satellite(name, vc_states, VIRTUAL_CHIEF_COLOR, virtual=True))
 
     def render(
         self,
@@ -217,7 +221,7 @@ class Scene:
             for states, symbol in sat.markers():
                 builder.add_moving(_marker(sat, scene, symbol), point_at(states[:, :3]))
 
-    def _observations(self, observations: Sequence[tuple[str, str]] | None) -> list[tuple[_Member, _Member]]:
+    def _observations(self, observations: Sequence[tuple[str, str]] | None) -> list[tuple[_Satellite, _Satellite]]:
         """The (observer, target) satellites; by default every ordered pair of satellites (never a virtual chief)."""
         satellites = [sat for sat in self._satellites if not sat.virtual]
         if observations is None:
@@ -233,7 +237,7 @@ class Scene:
             pairs.append((by_name[observer], by_name[target]))
         return pairs
 
-    def _add_stats(self, builder: FigureBuilder, pairs: list[tuple[_Member, _Member]], *, plots: bool) -> None:
+    def _add_stats(self, builder: FigureBuilder, pairs: list[tuple[_Satellite, _Satellite]], *, plots: bool) -> None:
         """Range per unordered pair and sun angle per observation: strips with time cursors (if ``plots``) and readout."""
         if not pairs:
             return
@@ -336,7 +340,7 @@ class Scene:
             sun_at,
         )
 
-    def _add_bubble(self, builder: FigureBuilder, scene: str, sat: _Member, frame: F64, sigma: float) -> float:
+    def _add_bubble(self, builder: FigureBuilder, scene: str, sat: _Satellite, frame: F64, sigma: float) -> float:
         """The covariance bubble: the estimate's position ellipsoid in the frame's RIC axes, scaled by ``sigma``.
 
         A fixed triangulated unit sphere is mapped through sigma · V · diag(√λ) (P = V diag(λ) Vᵀ in plot axes) onto
@@ -387,7 +391,7 @@ class Scene:
         if any(sat.name == name for sat in self._satellites):
             raise ValueError(f"a satellite or virtual chief named {name!r} is already in the scene")
 
-    def _by_name(self, name: str) -> _Member:
+    def _by_name(self, name: str) -> _Satellite:
         for sat in self._satellites:
             if sat.name == name:
                 return sat
@@ -455,7 +459,7 @@ def _symbol(truth: bool) -> str:
     return "circle" if truth else "circle-open"
 
 
-def _orbit_line(sat: _Member, scene: str, points: F64, *, showlegend: bool = True) -> go.Scatter3d:
+def _orbit_line(sat: _Satellite, scene: str, points: F64, *, showlegend: bool = True) -> go.Scatter3d:
     """The satellite's path through ``points`` (N, 3) at full resolution: dashed for a virtual chief."""
     return go.Scatter3d(
         x=points[:, 0],
@@ -471,7 +475,7 @@ def _orbit_line(sat: _Member, scene: str, points: F64, *, showlegend: bool = Tru
     )
 
 
-def _marker(sat: _Member, scene: str, symbol: str) -> go.Scatter3d:
+def _marker(sat: _Satellite, scene: str, symbol: str) -> go.Scatter3d:
     return go.Scatter3d(
         mode="markers",
         name=sat.name,
