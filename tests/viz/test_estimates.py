@@ -8,6 +8,7 @@ import pytest
 
 from tag.propagation import TwoBodyOrbit, ric_basis, ric_relative_position
 from tag.viz import Scene
+from tag.viz.scene import MARKER_3D_SCALE
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 LEO = np.array([6778.0, 0.0, 0.0, 0.0, 6.9, 3.6])  # km, km/s
@@ -112,6 +113,11 @@ def _markers(fig: go.Figure, name: str) -> dict[Any, list[int]]:
     return {where: sorted(ix, key=lambda i: -fig.data[i].marker.size) for where, ix in found.items()}
 
 
+def _apparent_size(trace: Any) -> float:
+    """A marker trace's size as it looks on the page: 3D markers are drawn at MARKER_3D_SCALE of the 2D size."""
+    return float(trace.marker.size) / (MARKER_3D_SCALE if isinstance(trace, go.Scatter3d) else 1.0)
+
+
 def _estimate_markers(fig: go.Figure, name: str) -> dict[Any, int]:
     """The estimate dot's trace index per panel, for a satellite with truth and estimate (the smaller marker)."""
     return {where: ix[-1] for where, ix in _markers(fig, name).items() if len(ix) == 2}
@@ -172,9 +178,9 @@ def test_a_satellite_with_only_an_estimate_is_drawn_from_it_as_dots_only() -> No
     scene.add("a", truth=_orbit(LEO))
     scene.add("b", estimate=est)
     eci, ric = scene.render_eci(), scene.render_ric("a")
-    sizes = {fig.data[i].marker.size for fig in (eci, ric) for ix in _markers(fig, "b").values() for i in ix}
+    sizes = {_apparent_size(fig.data[i]) for fig in (eci, ric) for ix in _markers(fig, "b").values() for i in ix}
     (dot,) = sizes
-    assert dot < min(ric.data[i].marker.size for ix in _markers(ric, "a").values() for i in ix)
+    assert dot < min(_apparent_size(ric.data[i]) for ix in _markers(ric, "a").values() for i in ix)
     (line,) = [t for t in eci.data if t.name == "b" and t.mode == "lines"]
     np.testing.assert_allclose(_xyz(line)[1:], est[1:, :3])
 

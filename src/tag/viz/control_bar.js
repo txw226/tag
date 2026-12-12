@@ -61,18 +61,20 @@
   gd.parentNode.insertBefore(header, gd);
   document.body.style.margin = "0";
 
+  // Size the figure to the window and refit the 2D panels: plotly only ever widens an equal-aspect panel's range to
+  // fill it (constrain="range"), so each resize starts again from the built ranges (this undoes a 2D zoom).
   function fit() {
     const height = Math.max(200, (window.innerHeight - header.offsetHeight) / meta.grid_fraction);
     gd.style.height = height + "px";
-    Plotly.Plots.resize(gd);
+    Plotly.Plots.resize(gd).then(() => Plotly.relayout(gd, meta.ranges));
   }
   window.addEventListener("resize", fit);
   new ResizeObserver(fit).observe(header); // the header grows when its controls wrap or the readout fills in
 
-  // The initial ranges of every 2D axis and every 3D scene's camera, which Reset view restores.
-  const initial = {};
-  for (const [key, value] of Object.entries(gd.layout)) {
-    if (/^[xy]axis\d*$/.test(key) && Array.isArray(value.range)) initial[key + ".range"] = value.range.slice();
+  // The initial ranges of every 2D axis, as built (gd.layout holds the ranges plotly widened them to), and every
+  // 3D scene's camera: Reset view restores them.
+  const initial = { ...meta.ranges };
+  for (const key of Object.keys(gd.layout)) {
     if (/^scene\d*$/.test(key)) initial[key + ".camera"] = JSON.parse(JSON.stringify(gd._fullLayout[key].camera));
   }
 

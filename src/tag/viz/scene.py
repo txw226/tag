@@ -33,10 +33,12 @@ BUBBLE_OPACITY = 0.2  # translucent, so markers inside stay visible
 ELLIPSE_OPACITY = 0.35  # a 2D panel's covariance ellipse (fill and outline): a little stronger than the 3D bubble
 TRUTH_MARKER_SIZE = 6
 ESTIMATE_MARKER_SIZE = 2  # a small filled dot, a third of the truth marker, in the satellite's colour
+# plotly draws a 3D marker of a given size about twice as large as a 2D one, so 3D markers are scaled down to match.
+MARKER_3D_SCALE = 0.5
 # Range lines belong to a pair, not one satellite, so they take their own (grey-to-black) colours, then dashes.
 STAT_COLORS = ("#222222", "#777777", "#444444", "#999999")
 STAT_DASHES = ("solid", "dash", "dot", "dashdot", "longdash", "longdashdot")
-SUN_COLOR = "#B8860B"  # dark goldenrod: reads as the Sun without matching the palette's orange
+SUN_COLOR = "#FFC000"  # saturated yellow: the palette leaves yellow out, so the Sun has it to itself
 SUN_META = "tag-viz-sun"  # the Sun traces' meta; control_bar.js finds them through layout.meta["tag_viz"]["sun_trace"]
 EARTH_COLOR = "#dfe6ee"  # pale grey-blue, so it never competes with the first satellite's blue
 
@@ -424,7 +426,9 @@ class _RicView:
         """Points (N, 3) in plot axes, as a static trace in the scene and each panel; ``showlegend`` names it in the
         legend (once: the scene's trace), which toggles all four."""
         self.builder.add_static(
-            go.Scatter3d(x=points[:, 0], y=points[:, 1], z=points[:, 2], **self._common(name, showlegend), **style)
+            go.Scatter3d(
+                x=points[:, 0], y=points[:, 1], z=points[:, 2], **self._common(name, showlegend), **_style_3d(style)
+            )
         )
         for panel in self.panels:
             self.builder.add_static(
@@ -435,7 +439,7 @@ class _RicView:
         self, update: Callable[[int], TraceUpdate], style: dict[str, Any], *, name: str, width_3d: float | None = None
     ) -> None:
         """A moving trace whose ``update`` gives 3D plot coordinates, in the scene and projected in each panel."""
-        style_3d = style if width_3d is None else {**style, "line": {**style["line"], "width": width_3d}}
+        style_3d = _style_3d(style) if width_3d is None else {**style, "line": {**style["line"], "width": width_3d}}
         self.builder.add_moving(go.Scatter3d(**self._common(name, False), **style_3d), update)
         for panel in self.panels:
             self.builder.add_moving(go.Scatter(**self._2d(panel, name), **style), _projected(update, panel.x, panel.y))
@@ -555,7 +559,16 @@ def _line_3d(sat: _Satellite, scene: str, points: F64) -> go.Scatter3d:
 
 
 def _marker_3d(sat: _Satellite, scene: str, size: int) -> go.Scatter3d:
-    return go.Scatter3d(name=sat.name, legendgroup=sat.name, showlegend=False, scene=scene, **_marker_style(sat, size))
+    return go.Scatter3d(
+        name=sat.name, legendgroup=sat.name, showlegend=False, scene=scene, **_style_3d(_marker_style(sat, size))
+    )
+
+
+def _style_3d(style: dict[str, Any]) -> dict[str, Any]:
+    """``style`` for a 3D trace: its marker, if any, scaled by ``MARKER_3D_SCALE`` to look the size of a 2D one."""
+    if "marker" not in style:
+        return style
+    return {**style, "marker": {**style["marker"], "size": style["marker"]["size"] * MARKER_3D_SCALE}}
 
 
 def _unit_circle(n: int = 72) -> F64:

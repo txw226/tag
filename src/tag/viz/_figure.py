@@ -9,6 +9,7 @@ panel shows two components of a 3D scene's box, so its initial ranges are that s
 project agree along every shared axis.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -22,6 +23,7 @@ from tag.viz._types import F64
 STRIPS_HEIGHT = 0.4  # fraction of the figure's height below the grid when there are strips
 STRIP_X_DOMAIN = (0.08, 0.86)  # the strips' horizontal extent; each strip's legend sits to the right of it
 CELL_GAP = (0.06, 0.1)  # horizontal and vertical gaps between grid cells, as fractions of the grid (titles, ticks)
+_AXIS_KEY = re.compile(r"[xy]axis\d*")  # a 2D axis's layout key
 GRID_PAD_BOTTOM = 0.07  # room below the bottom row for its tick labels and axis titles, as a fraction of the grid
 
 # Fields a moving trace resends per frame, as plotly trace properties (e.g. {"x": [...], "y": [...], "z": [...]}).
@@ -195,14 +197,15 @@ class FigureBuilder:
             x_domain, y_domain = self._cell_domain(panel.cell, grid_bottom)
             scene = self._scenes[panel.scene]
             x_id, y_id = panel.axes.xaxis, panel.axes.yaxis
-            # constrain="domain" keeps the ranges exactly and shrinks the panel to equal aspect, so panels with
-            # equal spans in equal cells come out the same size and line up along their shared axes.
+            # constrain="range" keeps equal aspect by widening the range of whichever axis has room to spare, so a
+            # panel fills its (rectangular) cell; the scene's spans are all equal and the cells are equal, so every
+            # panel widens the same way and they still line up along their shared axes.
             fig.layout[_layout_key(x_id)] = {
                 "domain": x_domain,
                 "anchor": y_id,
                 "range": ranges[panel.scene][panel.axes.x],
                 "autorange": False,
-                "constrain": "domain",
+                "constrain": "range",
                 "title": {"text": scene.axis_titles[panel.axes.x]},
             }
             fig.layout[_layout_key(y_id)] = {
@@ -210,7 +213,7 @@ class FigureBuilder:
                 "anchor": x_id,
                 "range": ranges[panel.scene][panel.axes.y],
                 "autorange": False,
-                "constrain": "domain",
+                "constrain": "range",
                 "scaleanchor": x_id,
                 "scaleratio": 1,
                 "title": {"text": scene.axis_titles[panel.axes.y]},
@@ -218,6 +221,10 @@ class FigureBuilder:
             self._title(fig, panel.title, x_domain, y_domain)
         self._layout_strips(fig)
         utc = [_utc(self.epoch + timedelta(seconds=float(self.ts[k]))) for k in self.frames]
+        # Every 2D axis's range as built, for Reset view: plotly writes the ranges it widens to fill a panel
+        # (constrain="range") back into the layout, so the page can't read the built ones from there.
+        layout = fig.layout.to_plotly_json()
+        ranges = {f"{key}.range": list(axis["range"]) for key, axis in layout.items() if _AXIS_KEY.fullmatch(key)}
         fig.update_layout(
             margin={"l": 0, "r": 0, "t": 30, "b": 0},
             uirevision="tag-viz",  # keep the user's camera and zoom while frames play
@@ -228,6 +235,7 @@ class FigureBuilder:
                     "elapsed": [float(self.ts[k] - self.ts[0]) for k in self.frames],
                     "readout": self._readout,
                     "grid_fraction": 1.0 - grid_bottom,  # the page sizes the figure so the grid fills the window
+                    "ranges": ranges,
                     **self.page_meta,
                 }
             },
