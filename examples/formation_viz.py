@@ -5,12 +5,14 @@ restarting ``TwoBodyOrbit`` from the post-burn state). A virtual chief continues
 chief, so the chief is seen leaving the origin after the burn: it rises and drifts behind. A deputy flies a
 drift-free relative orbit about a km away (same semi-major axis, slightly different e, RAAN and mean anomaly) and is
 tracked by the orbit EKF from coarse 3D fixes; its covariance bubble (``--sigma``) shrinks as the filter converges.
-The page shows the inertial and RIC views, range and sun-angle strips, the readout and the Sun toggle.
+It writes two pages: the ECI page (the orbits about the Earth) and the RIC page about the virtual chief (C vs R,
+C vs I, the 3D RIC view and R vs I, with the Sun toggle), with the deputy→chief sun angle and the deputy–chief range
+as strips below the grid and in the readout.
 
 The run starts at the calendar epoch 2026-12-11 12:00 UTC.
 
 Run:  uv run python examples/formation_viz.py [--seed N] [--sigma S] [--no-show]
-Writes examples/out/formation_viz.html (plotly.js embedded, so it works offline).
+Writes examples/out/formation_viz_eci.html and formation_viz_ric.html (plotly.js embedded, so they work offline).
 """
 
 from __future__ import annotations
@@ -81,12 +83,15 @@ def main() -> None:
         f"(RSS 1σ: {rss_sigma[0]:.0f} m at the first update, {rss_sigma[-1]:.0f} m at the end)"
     )
 
-    out = Path(__file__).parent / "out" / "formation_viz.html"
-    out.parent.mkdir(exist_ok=True)
-    scene.write_html(out, "virtual chief", sigma=args.sigma)
-    print(f"wrote {out}")
-    if not args.no_show:
-        webbrowser.open(out.as_uri())
+    out = Path(__file__).parent / "out"
+    out.mkdir(exist_ok=True)
+    eci, ric = out / "formation_viz_eci.html", out / "formation_viz_ric.html"
+    scene.write_eci_html(eci)
+    scene.write_ric_html(ric, "virtual chief", sigma=args.sigma, observations=[("deputy", "chief")])
+    for page in (eci, ric):
+        print(f"wrote {page}")
+        if not args.no_show:
+            webbrowser.open(page.as_uri())
 
 
 if __name__ == "__main__":

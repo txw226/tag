@@ -4,6 +4,6 @@
 """
 
 from tag.viz.orbit_run import scene_from_orbit_run
-from tag.viz.scene import RenderOptions, Scene
+from tag.viz.scene import RicOptions, Scene
 
-__all__ = ["RenderOptions", "Scene", "scene_from_orbit_run"]
+__all__ = ["RicOptions", "Scene", "scene_from_orbit_run"]

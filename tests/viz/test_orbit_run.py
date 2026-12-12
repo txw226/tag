@@ -27,14 +27,13 @@ def _frames(fig: go.Figure, index: int) -> list[np.ndarray]:
     return [_xyz(f.data[list(f.traces).index(index)]) for f in fig.frames]
 
 
-def _inertial_marker(fig: go.Figure, name: str, symbol: str) -> int:
-    (index,) = [
-        i
-        for i, t in enumerate(fig.data)
-        if t.name == name and t.type == "scatter3d" and t.mode == "markers" and t.marker.symbol == symbol
-        if (t.scene or "scene") == "scene"
-    ]
-    return index
+def _eci_markers(fig: go.Figure, name: str) -> tuple[int, int]:
+    """The ECI page's (truth, estimate) marker indices: the estimate is the smaller dot."""
+    truth, estimate = sorted(
+        (i for i, t in enumerate(fig.data) if t.name == name and t.type == "scatter3d" and t.mode == "markers"),
+        key=lambda i: -fig.data[i].marker.size,
+    )
+    return truth, estimate
 
 
 def test_the_scene_is_on_the_runs_grid_from_the_epoch() -> None:
@@ -47,11 +46,12 @@ def test_the_scene_is_on_the_runs_grid_from_the_epoch() -> None:
 
 def test_the_estimate_is_missing_at_the_first_grid_time_then_follows_the_posterior() -> None:
     run, result = _run_and_result()
-    fig = scene_from_orbit_run(run, result, EPOCH, name="deputy").render()
-    estimate = _frames(fig, _inertial_marker(fig, "deputy", "circle-open"))
+    fig = scene_from_orbit_run(run, result, EPOCH, name="deputy").render_eci()
+    truth_marker, estimate_marker = _eci_markers(fig, "deputy")
+    estimate = _frames(fig, estimate_marker)
     assert len(estimate[0]) == 0
     np.testing.assert_array_equal(np.vstack(estimate[1:]), result.x_post[:, :3])
-    truth = _frames(fig, _inertial_marker(fig, "deputy", "circle"))
+    truth = _frames(fig, truth_marker)
     np.testing.assert_array_equal(np.vstack(truth), run.truth[:, :3])
 
 
@@ -59,7 +59,7 @@ def test_the_bubble_is_the_posterior_covariance_and_absent_at_the_first_grid_tim
     run, result = _run_and_result()
     scene = scene_from_orbit_run(run, result, EPOCH, name="deputy", show_covariance=True)
     scene.add_virtual_chief("reference", run.truth)
-    fig = scene.render("reference", sigma=2.0)
+    fig = scene.render_ric("reference", sigma=2.0)
     (bubble,) = [i for i, t in enumerate(fig.data) if t.type == "mesh3d" and t.name == "deputy"]
     vertices = _frames(fig, bubble)
     assert len(vertices[0]) == 0
@@ -75,9 +75,9 @@ def test_no_bubble_unless_asked_and_the_colour_is_passed_on() -> None:
     run, result = _run_and_result()
     scene = scene_from_orbit_run(run, result, EPOCH, name="deputy", color="#123456")
     scene.add_virtual_chief("reference", run.truth)
-    fig = scene.render("reference")
+    fig = scene.render_ric("reference")
     assert not [t for t in fig.data if t.type == "mesh3d" and t.name == "deputy"]
-    assert fig.data[_inertial_marker(fig, "deputy", "circle")].marker.color == "#123456"
+    assert {t.marker.color for t in fig.data if t.name == "deputy" and t.mode == "markers"} == {"#123456"}
 
 
 def test_rejects_a_result_that_is_not_one_step_per_measurement_after_the_first() -> None:

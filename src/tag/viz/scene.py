@@ -1,11 +1,12 @@
-"""The ``Scene``: a calendar epoch, one shared time grid and named satellites on it."""
+"""The ``Scene``: a calendar epoch, one shared time grid and named satellites on it, rendered as an ECI page and a
+RIC page."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from importlib.resources import files
 from os import PathLike
-from typing import Literal, TypedDict, Unpack
+from typing import Any, Literal, TypedDict, Unpack
 
 import numpy as np
 import plotly.graph_objects as go
@@ -22,28 +23,33 @@ from tag.propagation import (
     vector_to_ric,
 )
 from tag.propagation.epoch import calendar_epoch_utc
-from tag.viz._figure import FigureBuilder, StripAxes, TraceUpdate, frame_indices, point_at
+from tag.viz._figure import FigureBuilder, PanelAxes, StripAxes, TraceUpdate, frame_indices, point_at
 from tag.viz._types import F64
 
 # Okabe–Ito without yellow (too pale on white), assigned in the order satellites are added, cycling.
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9")
 VIRTUAL_CHIEF_COLOR = "#555555"  # neutral dark grey, never a palette colour
 BUBBLE_OPACITY = 0.2  # translucent, so markers inside stay visible
-# Range lines belong to a pair, not one satellite, so they take their own (grey-to-black) colours.
+ELLIPSE_OPACITY = 0.35  # a 2D panel's covariance ellipse (fill and outline): a little stronger than the 3D bubble
+TRUTH_MARKER_SIZE = 6
+ESTIMATE_MARKER_SIZE = 2  # a small filled dot, a third of the truth marker, in the satellite's colour
+# Range lines belong to a pair, not one satellite, so they take their own (grey-to-black) colours, then dashes.
 STAT_COLORS = ("#222222", "#777777", "#444444", "#999999")
-# Line dashes that tell stat lines of one colour apart: a sun-angle line takes its observer's colour and its target's
-# dash; range lines cycle through STAT_COLORS, then through these.
 STAT_DASHES = ("solid", "dash", "dot", "dashdot", "longdash", "longdashdot")
 SUN_COLOR = "#B8860B"  # dark goldenrod: reads as the Sun without matching the palette's orange
-SUN_META = "tag-viz-sun"  # the Sun trace's meta; control_bar.js finds it through layout.meta["tag_viz"]["sun_trace"]
-
-# RIC components (R, I, C) in plot order: x = I, y = C, z = R.
-_RIC_AXES = [1, 2, 0]
+SUN_META = "tag-viz-sun"  # the Sun traces' meta; control_bar.js finds them through layout.meta["tag_viz"]["sun_trace"]
 EARTH_COLOR = "#dfe6ee"  # pale grey-blue, so it never competes with the first satellite's blue
 
+# RIC components (R, I, C) in plot order: the 3D RIC scene has x = I, y = C, z = R, with I reversed.
+_RIC_AXES = [1, 2, 0]
+_RIC_TITLES = ("I (in-track) [km]", "C (cross-track) [km]", "R (radial) [km]")
+_I, _C, _R = 0, 1, 2  # plot components
+# The RIC page's 2D panels: (title, cell, x component, y component); the 3D scene is at (1, 0).
+_RIC_PANELS = (("C vs R", (0, 0), _R, _C), ("C vs I", (0, 1), _I, _C), ("R vs I", (1, 1), _I, _R))
 
-class RenderOptions(TypedDict, total=False):
-    """``Scene.render``'s keyword options, which ``Scene.write_html`` forwards; documented on ``render``."""
+
+class RicOptions(TypedDict, total=False):
+    """``Scene.render_ric``'s keyword options, which ``Scene.write_ric_html`` forwards; documented on ``render_ric``."""
 
     sigma: float
     show_sun: bool
@@ -75,14 +81,14 @@ class _Satellite:
         assert states is not None  # add() requires one of them
         return states
 
-    def markers(self) -> list[tuple[F64, str]]:
-        """(states, marker symbol) for each marker drawn: truth filled, estimate open."""
-        pairs = [(self.truth, _symbol(True)), (self.estimate, _symbol(False))]
-        return [(states, symbol) for states, symbol in pairs if states is not None]
+    def markers(self) -> list[tuple[F64, int]]:
+        """(states, marker size) for each marker drawn: the truth's, then the estimate's small dot."""
+        pairs = [(self.truth, TRUTH_MARKER_SIZE), (self.estimate, ESTIMATE_MARKER_SIZE)]
+        return [(states, size) for states, size in pairs if states is not None]
 
 
 class Scene:
-    """Named satellites on one time grid, rendered as a playable plotly figure.
+    """Named satellites on one time grid, rendered as two playable plotly pages: ECI and RIC about a chief.
 
     ``epoch`` is the calendar epoch (a timezone-aware ``datetime``) and ``ts`` (N,) the offsets from it in seconds,
     finite and strictly increasing. Every array added later has one row per time in ``ts``.
@@ -111,7 +117,7 @@ class Scene:
 
         At least one of ``truth`` and ``estimate`` is required. An all-NaN ``estimate`` row means no estimate at that
         time (e.g. before a filter's first update). ``covariance`` (N, 6, 6) is the estimate's ECI covariance, all NaN
-        exactly where the estimate is; ``show_covariance`` draws its position ellipsoid as a bubble in the RIC view.
+        exactly where the estimate is; ``show_covariance`` draws its position ellipsoid as a bubble on the RIC page.
         ``color`` is any CSS colour; by default satellites take the palette colours in the order added.
         """
         self._check_new_name(name, "satellite")
@@ -139,18 +145,37 @@ class Scene:
         )
 
     def add_virtual_chief(self, name: str, states: ArrayLike) -> None:
-        """Add a virtual chief: a reference orbit ``states`` (N, 6) that no satellite occupies, for ``render(chief=)``.
+        """Add a virtual chief: a reference orbit ``states`` (N, 6) that no satellite occupies, for ``render_ric``.
 
-        It is drawn in neutral dark grey: a dashed orbit line in the inertial view and a grey marker in the RIC view.
+        It is drawn in neutral dark grey: a dashed orbit line on the ECI page and a grey marker on the RIC page.
         Names are unique across satellites and virtual chiefs.
         """
         self._check_new_name(name, "virtual chief")
         vc_states = self._ephemeris(f"virtual chief {name!r} states", states).eci_states
         self._satellites.append(_Satellite(name, vc_states, VIRTUAL_CHIEF_COLOR, virtual=True))
 
-    def render(
+    def render_eci(self, *, max_frames: int = 1000) -> go.Figure:
+        """Render the ECI page's figure: the Earth, every orbit line and the moving markers in one ECI scene.
+
+        Frames are thinned to at most ``max_frames`` (at least 2), always keeping the first and last time; lines keep
+        every time in ``ts``. Each frame updates only the moving traces, and axis ranges are fixed from the whole run.
+        """
+        builder = FigureBuilder(self.epoch, self.ts, frame_indices(self.ts.size, max_frames))
+        scene = builder.add_scene("ECI", (0, 0))
+        builder.add_static(_earth(scene))
+        builder.add_static(_equator(scene))
+        builder.contain(scene, np.array([[-EARTH_RE] * 3, [EARTH_RE] * 3]))
+        for sat in self._satellites:
+            r = sat.states[:, :3]
+            builder.contain(scene, r)
+            builder.add_static(_line_3d(sat, scene, r))
+            for states, size in sat.markers():
+                builder.add_moving(_marker_3d(sat, scene, size), point_at(states[:, :3]))
+        return builder.build()
+
+    def render_ric(
         self,
-        chief: str | None = None,
+        chief: str,
         *,
         sigma: float = 1.0,
         show_sun: bool = True,
@@ -158,77 +183,57 @@ class Scene:
         plots: bool = True,
         max_frames: int = 1000,
     ) -> go.Figure:
-        """Render the scene as a plotly figure with one animation frame per shown time.
+        """Render the RIC page's figure about ``chief``, a satellite or virtual chief.
 
-        ``chief`` names a satellite or virtual chief; the figure then adds a RIC view about it beside the inertial one,
-        with every other satellite and virtual chief drawn relative to it and a Sun vector from the origin, which
-        ``show_sun`` sets visible or hidden at the start (the page has a toggle). Satellites added with
-        ``show_covariance=True`` get a translucent covariance bubble there: their estimate's position ellipsoid in the
-        chief's RIC axes, with semi-axes ``sigma`` times the square roots of the covariance's eigenvalues.
+        A 2×2 grid: C vs R (top left), C vs I (top right), the 3D RIC scene (bottom left) and R vs I (bottom right),
+        with I reversed wherever it is drawn. Every other satellite and virtual chief is drawn relative to the chief
+        (its path and moving markers), with a Sun vector from the origin, which ``show_sun`` sets visible or hidden at
+        the start (the page has a toggle). Satellites added with ``show_covariance=True`` get a translucent covariance
+        bubble: their estimate's position ellipsoid in the chief's RIC axes, with semi-axes ``sigma`` times the square
+        roots of its eigenvalues, and in each 2D panel the marginal ellipse of that plane. The 2D panels show the 3D
+        content projected onto their planes, on equal aspect with initial ranges aligned along shared axes.
 
-        Frames are thinned to at most ``max_frames`` (at least 2), always keeping the first and last time; lines keep
-        every time in ``ts``. Each frame updates only the moving traces, and axis ranges are fixed from the whole run.
-
-        ``observations`` are (observer, target) satellite-name pairs, by default every ordered pair of satellites. Below
-        the 3D views, a range strip has one line per unordered pair and a sun-angle strip (degrees) one per
-        observation, each with a time cursor; the readout always shows every stat's value at the current frame.
-        ``plots=False`` drops the strips and keeps the readout.
+        ``observations`` are (observer, target) satellite-name pairs, none by default. Below the grid, a range strip
+        has one line per unordered pair among them and a sun-angle strip (degrees) one line per observation, each
+        with a time cursor; the readout shows each stat's value at the current frame. ``plots=False`` drops the
+        strips and keeps the readout. Frames are thinned as in ``render_eci``.
         """
-        if chief is not None:
-            self._by_name(chief)
+        chief_sat = self._by_name(chief)
         if not (np.isfinite(sigma) and sigma > 0.0):
             raise ValueError(f"sigma must be positive and finite, got {sigma}")
         pairs = self._observations(observations)
-        builder = FigureBuilder(self.epoch, self.ts, frame_indices(self.ts.size, max_frames))
-        self._add_inertial(builder)
-        if chief is not None:
-            self._add_ric(builder, chief, sigma, show_sun)
+        builder = FigureBuilder(self.epoch, self.ts, frame_indices(self.ts.size, max_frames), grid=(2, 2))
+        self._add_ric(builder, chief_sat, sigma, show_sun)
         self._add_stats(builder, pairs, plots=plots)
         return builder.build()
 
-    def write_html(
+    def write_eci_html(
+        self, path: str | PathLike[str], *, include_plotlyjs: bool | Literal["cdn"] = True, max_frames: int = 1000
+    ) -> None:
+        """Write the ECI page (``render_eci``) as one HTML file with the tag.viz control bar.
+
+        plotly.js is embedded by default, so the page works offline; ``include_plotlyjs="cdn"`` loads it from the CDN
+        instead, for a much smaller file.
+        """
+        _write_page(self.render_eci(max_frames=max_frames), path, include_plotlyjs)
+
+    def write_ric_html(
         self,
         path: str | PathLike[str],
-        chief: str | None = None,
+        chief: str,
         *,
         include_plotlyjs: bool | Literal["cdn"] = True,
-        **options: Unpack[RenderOptions],
+        **options: Unpack[RicOptions],
     ) -> None:
-        """Write the rendered scene as one HTML page with the tag.viz control bar.
-
-        Takes ``render``'s ``chief`` and keyword ``options`` (``RenderOptions``). plotly.js is embedded by default, so
-        the page works offline; ``include_plotlyjs="cdn"`` loads it from the CDN instead, for a much smaller file.
-        """
-        fig = self.render(chief, **options)
-        fig.write_html(
-            path,
-            include_plotlyjs=include_plotlyjs,
-            auto_play=False,
-            default_height="85vh",  # leaves room for the control bar and readout above the plot
-            post_script=files("tag.viz").joinpath("control_bar.js").read_text(),
-        )
-
-    def _add_inertial(self, builder: FigureBuilder) -> None:
-        scene = "scene"
-        builder.add_scene(scene, "Inertial")
-        builder.add_static(_earth())
-        builder.add_static(_equator())
-        builder.contain(scene, np.array([[-EARTH_RE] * 3, [EARTH_RE] * 3]))
-        for sat in self._satellites:
-            r = sat.states[:, :3]
-            builder.contain(scene, r)
-            builder.add_static(_orbit_line(sat, scene, r))
-            for states, symbol in sat.markers():
-                builder.add_moving(_marker(sat, scene, symbol), point_at(states[:, :3]))
+        """Write the RIC page (``render_ric`` about ``chief`` with its keyword ``options``) as one HTML file with the
+        tag.viz control bar, the Sun toggle and the readout; ``include_plotlyjs`` as in ``write_eci_html``."""
+        _write_page(self.render_ric(chief, **options), path, include_plotlyjs)
 
     def _observations(self, observations: Sequence[tuple[str, str]] | None) -> list[tuple[_Satellite, _Satellite]]:
-        """The (observer, target) satellites; by default every ordered pair of satellites (never a virtual chief)."""
-        satellites = [sat for sat in self._satellites if not sat.virtual]
-        if observations is None:
-            return [(a, b) for a in satellites for b in satellites if a is not b]
-        by_name = {sat.name: sat for sat in satellites}
+        """The (observer, target) satellites listed (never a virtual chief); none by default."""
+        by_name = {sat.name: sat for sat in self._satellites if not sat.virtual}
         pairs = []
-        for observer, target in observations:
+        for observer, target in observations or ():
             for name in (observer, target):
                 if name not in by_name:
                     raise ValueError(f"observation ({observer!r}, {target!r}): no satellite named {name!r}")
@@ -238,7 +243,10 @@ class Scene:
         return pairs
 
     def _add_stats(self, builder: FigureBuilder, pairs: list[tuple[_Satellite, _Satellite]], *, plots: bool) -> None:
-        """Range per unordered pair and sun angle per observation: strips with time cursors (if ``plots``) and readout."""
+        """Range per unordered pair and sun angle per observation: strips with time cursors (if ``plots``) and readout.
+
+        With no observations both strips would be empty, so there are none, and no readout rows.
+        """
         if not pairs:
             return
         ranges: dict[frozenset[str], tuple[str, F64]] = {}
@@ -248,19 +256,17 @@ class Scene:
                 label = f"{observer.name}–{target.name}"
                 ranges[key] = label, inter_satellite_range(observer.states[:, :3], target.states[:, :3])
         sun = sun_direction(self.epoch, self.ts)
-        satellites = [sat for sat in self._satellites if not sat.virtual]
         angles = [
             (
                 f"{observer.name}→{target.name}",
                 observer.color,
-                STAT_DASHES[satellites.index(target) % len(STAT_DASHES)],
                 np.degrees(sun_angle(observer.states[:, :3], target.states[:, :3], sun)),
             )
             for observer, target in pairs
         ]
         for label, values in ranges.values():
             builder.add_readout(f"range {label}", [_reading(v, ".3f", " km") for v in values])
-        for label, _, _, values in angles:
+        for label, _, values in angles:
             builder.add_readout(f"sun angle {label}", [_reading(v, ".2f", "°") for v in values])
         if not plots:
             return
@@ -274,97 +280,69 @@ class Scene:
             builder.add_static(_stat_line(label, elapsed, values, STAT_COLORS[j % n_colors], dash, range_axes))
         _add_cursor(builder, elapsed, range_axes, range_y)
         angle_axes = builder.add_strip("sun angle [deg]", (0.0, 180.0))
-        for label, color, dash, values in angles:
-            builder.add_static(_stat_line(label, elapsed, values, color, dash, angle_axes))
+        for label, color, values in angles:
+            builder.add_static(_stat_line(label, elapsed, values, color, "solid", angle_axes))
         _add_cursor(builder, elapsed, angle_axes, (0.0, 180.0))
 
-    def _add_ric(self, builder: FigureBuilder, chief_name: str, sigma: float, show_sun: bool) -> None:
-        """The RIC view about the chief: x = I, y = C, z = R, so radial points up."""
-        scene = "scene2"
-        chief = self._by_name(chief_name)
-        builder.add_scene(
-            scene, f"RIC about {chief.name}", ("I (in-track) [km]", "C (cross-track) [km]", "R (radial) [km]")
-        )
+    def _add_ric(self, builder: FigureBuilder, chief: _Satellite, sigma: float, show_sun: bool) -> None:
+        """The RIC grid about the chief: the 3D scene (x = I reversed, y = C, z = R) and its three 2D projections."""
+        scene = builder.add_scene(f"RIC about {chief.name}", (1, 0), _RIC_TITLES, reversed_axes=(True, False, False))
+        panels = [builder.add_panel(title, cell, scene, x, y) for title, cell, x, y in _RIC_PANELS]
+        view = _RicView(builder, scene, panels)
         origin = np.zeros((1, 3))
         builder.contain(scene, origin)
+        chief_size = TRUTH_MARKER_SIZE if chief.truth is not None else ESTIMATE_MARKER_SIZE
+        view.static(origin, _marker_style(chief, chief_size), name=chief.name, showlegend=True)
         extent = 0.0  # the farthest any relative position gets from the chief
-        builder.add_static(
-            go.Scatter3d(
-                x=origin[:, 0],
-                y=origin[:, 1],
-                z=origin[:, 2],
-                mode="markers",
-                name=chief.name,
-                legendgroup=chief.name,
-                showlegend=False,
-                marker={"color": chief.color, "size": 6, "symbol": _symbol(chief.truth is not None)},
-                scene=scene,
-            )
-        )
         frame = chief.states  # the chief's truth, else its estimate, defines the RIC axes
         for sat in self._satellites:
             if sat is not chief:
                 rel = ric_relative_position(frame, sat.states[:, :3])[:, _RIC_AXES]
-                builder.add_static(_orbit_line(sat, scene, rel, showlegend=False))
+                view.static(rel, _line_style(sat), name=sat.name, showlegend=True)
             # Every marker except whichever states define the frame (the chief's own sit at the origin): for a chief
-            # with truth and estimate, its open marker shows the estimate's offset from its truth.
-            for states, symbol in sat.markers():
+            # with truth and estimate, its estimate dot shows the estimate's offset from its truth.
+            for states, size in sat.markers():
                 if states is frame:
                     continue
                 rel_marker = ric_relative_position(frame, states[:, :3])[:, _RIC_AXES]
                 builder.contain(scene, rel_marker)
                 extent = max(extent, _farthest(rel_marker))
-                builder.add_moving(_marker(sat, scene, symbol), point_at(rel_marker))
+                view.moving(point_at(rel_marker), _marker_style(sat, size), name=sat.name)
             if sat.show_covariance:
-                extent = max(extent, self._add_bubble(builder, scene, sat, frame, sigma))
+                extent = max(extent, self._add_covariance(view, sat, frame, sigma))
         # The Sun vector: the Sun's direction in the chief's RIC axes at every time, as long as the farthest relative
-        # position (1 km when nothing else is drawn) so it is neither lost nor dominant. The page's Sun toggle finds
-        # it by its meta tag, which the figure's page meta names.
+        # position (1 km when nothing else is drawn) so it is neither lost nor dominant. It is drawn in all four
+        # panels, which the page's Sun toggle finds by their meta tag, named in the figure's page meta.
         tips = (extent or 1.0) * vector_to_ric(frame, sun_direction(self.epoch, self.ts))[:, _RIC_AXES]
         builder.contain(scene, tips)
 
-        def sun_at(k: int) -> dict[str, list[float]]:
+        def sun_at(k: int) -> TraceUpdate:
             return {"x": [0.0, tips[k, 0]], "y": [0.0, tips[k, 1]], "z": [0.0, tips[k, 2]]}
 
         builder.page_meta["sun_trace"] = SUN_META
-        builder.add_moving(
-            go.Scatter3d(
-                mode="lines",
-                name="Sun",
-                line={"color": SUN_COLOR, "width": 6},
-                visible=show_sun,
-                meta=SUN_META,
-                hoverinfo="skip",
-                scene=scene,
-            ),
-            sun_at,
-        )
+        sun_style = {"mode": "lines", "line": {"color": SUN_COLOR}, "visible": show_sun, "meta": SUN_META}
+        view.moving(sun_at, sun_style, name="Sun", width_3d=6)
 
-    def _add_bubble(self, builder: FigureBuilder, scene: str, sat: _Satellite, frame: F64, sigma: float) -> float:
-        """The covariance bubble: the estimate's position ellipsoid in the frame's RIC axes, scaled by ``sigma``.
+    def _add_covariance(self, view: _RicView, sat: _Satellite, frame: F64, sigma: float) -> float:
+        """The covariance bubble in the 3D scene and its marginal ellipse in each 2D panel, scaled by ``sigma``.
 
         A fixed triangulated unit sphere is mapped through sigma · V · diag(√λ) (P = V diag(λ) Vᵀ in plot axes) onto
-        the estimate's relative position, so frames resend only the vertices. Returns its farthest reach.
+        the estimate's relative position, so frames resend only the vertices; a 2D panel does the same with a unit
+        circle and the 2 × 2 marginal of P in its plane. Returns the bubble's farthest reach.
         """
         assert sat.estimate is not None and sat.covariance is not None  # add() enforces it
+        builder, scene = view.builder, view.scene
         centre = ric_relative_position(frame, sat.estimate[:, :3])[:, _RIC_AXES]
         p = covariance_to_ric(frame, sat.covariance[:, :3, :3])[:, _RIC_AXES][:, :, _RIC_AXES]
         drawn = np.all(np.isfinite(centre), axis=1) & np.all(np.isfinite(p), axis=(1, 2))
-        lam, vec = np.linalg.eigh(np.where(drawn[:, None, None], p, np.eye(3)))
-        axes = sigma * vec * np.sqrt(np.clip(lam, 0.0, None))[:, None, :]  # columns: the semi-axis vectors
-        # The ellipsoid's bounding box per time: centre ± sigma √diag(P).
+        p = np.where(drawn[:, None, None], p, np.eye(3))
+        # The ellipsoid's bounding box per time, centre ± sigma √diag(P), is also every marginal ellipse's.
         half = sigma * np.sqrt(np.clip(np.diagonal(p, axis1=1, axis2=2), 0.0, None))
         builder.contain(scene, (centre + half)[drawn])
         builder.contain(scene, (centre - half)[drawn])
+        axes = _semi_axes(p, sigma)  # columns: the semi-axis vectors
         reach = np.linalg.norm(centre, axis=1) + np.sqrt(np.sum(axes**2, axis=1)).max(axis=1)
         unit, triangles = _unit_sphere()
-
-        def vertices_at(k: int) -> TraceUpdate:
-            if not drawn[k]:
-                return {"x": [], "y": [], "z": []}
-            v = centre[k] + unit @ axes[k].T
-            return {"x": v[:, 0], "y": v[:, 1], "z": v[:, 2]}
-
         builder.add_moving(
             go.Mesh3d(
                 i=triangles[:, 0],
@@ -378,8 +356,28 @@ class Scene:
                 hoverinfo="skip",
                 scene=scene,
             ),
-            vertices_at,
+            _mapped(unit, centre, axes, drawn, "xyz"),
         )
+        circle = _unit_circle()
+        for panel in view.panels:
+            plane = [panel.x, panel.y]
+            axes_2d = _semi_axes(p[:, plane][:, :, plane], sigma)
+            builder.add_moving(
+                go.Scatter(
+                    mode="lines",
+                    name=sat.name,
+                    legendgroup=sat.name,
+                    showlegend=False,
+                    line={"color": sat.color, "width": 1},
+                    fill="toself",
+                    fillcolor=sat.color,
+                    opacity=ELLIPSE_OPACITY,
+                    hoverinfo="skip",
+                    xaxis=panel.xaxis,
+                    yaxis=panel.yaxis,
+                ),
+                _mapped(circle, centre[:, plane], axes_2d, drawn, "xy"),
+            )
         return float(reach[drawn].max()) if drawn.any() else 0.0
 
     def _check_new_name(self, name: str, kind: str) -> None:
@@ -412,6 +410,80 @@ class Scene:
         if every_row and missing.any():
             raise ValueError(f"{what}: state row {int(np.argmax(missing))} must be finite (it needs every state)")
         return eph
+
+
+@dataclass
+class _RicView:
+    """The RIC page's 3D scene and its 2D panels: draws a trace in all four, projecting the 3D content."""
+
+    builder: FigureBuilder
+    scene: str
+    panels: list[PanelAxes]
+
+    def static(self, points: F64, style: dict[str, Any], *, name: str, showlegend: bool = False) -> None:
+        """Points (N, 3) in plot axes, as a static trace in the scene and each panel; ``showlegend`` names it in the
+        legend (once: the scene's trace), which toggles all four."""
+        self.builder.add_static(
+            go.Scatter3d(x=points[:, 0], y=points[:, 1], z=points[:, 2], **self._common(name, showlegend), **style)
+        )
+        for panel in self.panels:
+            self.builder.add_static(
+                go.Scatter(x=points[:, panel.x], y=points[:, panel.y], **self._2d(panel, name), **style)
+            )
+
+    def moving(
+        self, update: Callable[[int], TraceUpdate], style: dict[str, Any], *, name: str, width_3d: float | None = None
+    ) -> None:
+        """A moving trace whose ``update`` gives 3D plot coordinates, in the scene and projected in each panel."""
+        style_3d = style if width_3d is None else {**style, "line": {**style["line"], "width": width_3d}}
+        self.builder.add_moving(go.Scatter3d(**self._common(name, False), **style_3d), update)
+        for panel in self.panels:
+            self.builder.add_moving(go.Scatter(**self._2d(panel, name), **style), _projected(update, panel.x, panel.y))
+
+    def _common(self, name: str, showlegend: bool) -> dict[str, Any]:
+        return {"name": name, "legendgroup": name, "showlegend": showlegend, "scene": self.scene}
+
+    @staticmethod
+    def _2d(panel: PanelAxes, name: str) -> dict[str, Any]:
+        return {"name": name, "legendgroup": name, "showlegend": False, "xaxis": panel.xaxis, "yaxis": panel.yaxis}
+
+
+def _write_page(fig: go.Figure, path: str | PathLike[str], include_plotlyjs: bool | Literal["cdn"]) -> None:
+    fig.write_html(
+        path,
+        include_plotlyjs=include_plotlyjs,
+        auto_play=False,
+        default_height="100vh",  # the control bar script sizes the figure to the window below it
+        post_script=files("tag.viz").joinpath("control_bar.js").read_text(),
+    )
+
+
+def _projected(update: Callable[[int], TraceUpdate], x: int, y: int) -> Callable[[int], TraceUpdate]:
+    """A 2D panel's update from a 3D one: components ``x`` and ``y`` of its x, y, z."""
+
+    def projected(k: int) -> TraceUpdate:
+        xyz = update(k)
+        return {"x": xyz["xyz"[x]], "y": xyz["xyz"[y]]}
+
+    return projected
+
+
+def _semi_axes(p: F64, sigma: float) -> F64:
+    """sigma · V · diag(√λ) for each covariance (..., d, d) = V diag(λ) Vᵀ: columns are the semi-axis vectors."""
+    lam, vec = np.linalg.eigh(p)
+    return sigma * vec * np.sqrt(np.clip(lam, 0.0, None))[..., None, :]
+
+
+def _mapped(unit: F64, centre: F64, axes: F64, drawn: np.ndarray, dims: str) -> Callable[[int], TraceUpdate]:
+    """A moving outline's update: the unit shape's points mapped to centre[k] + axes[k] · u, none where not drawn."""
+
+    def update(k: int) -> TraceUpdate:
+        if not drawn[k]:
+            return {d: [] for d in dims}
+        v = centre[k] + unit @ axes[k].T
+        return {d: v[:, j] for j, d in enumerate(dims)}
+
+    return update
 
 
 def _reading(value: float, spec: str, unit: str) -> str:
@@ -455,35 +527,42 @@ def _add_cursor(builder: FigureBuilder, elapsed: F64, axes: StripAxes, y_range: 
     )
 
 
-def _symbol(truth: bool) -> str:
-    return "circle" if truth else "circle-open"
+def _line_style(sat: _Satellite) -> dict[str, Any]:
+    """A satellite's path: full resolution, dashed for a virtual chief."""
+    return {
+        "mode": "lines",
+        "line": {"color": sat.color, "width": 2, "dash": "dash" if sat.virtual else "solid"},
+        "hoverinfo": "skip",
+    }
 
 
-def _orbit_line(sat: _Satellite, scene: str, points: F64, *, showlegend: bool = True) -> go.Scatter3d:
-    """The satellite's path through ``points`` (N, 3) at full resolution: dashed for a virtual chief."""
+def _marker_style(sat: _Satellite, size: int) -> dict[str, Any]:
+    return {"mode": "markers", "marker": {"color": sat.color, "size": size, "symbol": "circle"}}
+
+
+def _line_3d(sat: _Satellite, scene: str, points: F64) -> go.Scatter3d:
+    """The satellite's orbit line through ``points`` (N, 3), named in the legend."""
     return go.Scatter3d(
         x=points[:, 0],
         y=points[:, 1],
         z=points[:, 2],
-        mode="lines",
         name=sat.name,
         legendgroup=sat.name,
-        showlegend=showlegend,
-        line={"color": sat.color, "width": 2, "dash": "dash" if sat.virtual else "solid"},
+        showlegend=True,
         scene=scene,
-        hoverinfo="skip",
+        **_line_style(sat),
     )
 
 
-def _marker(sat: _Satellite, scene: str, symbol: str) -> go.Scatter3d:
-    return go.Scatter3d(
-        mode="markers",
-        name=sat.name,
-        legendgroup=sat.name,
-        showlegend=False,
-        marker={"color": sat.color, "size": 5, "symbol": symbol},
-        scene=scene,
-    )
+def _marker_3d(sat: _Satellite, scene: str, size: int) -> go.Scatter3d:
+    return go.Scatter3d(name=sat.name, legendgroup=sat.name, showlegend=False, scene=scene, **_marker_style(sat, size))
+
+
+def _unit_circle(n: int = 72) -> F64:
+    """A closed unit circle (n + 1, 2) through 0°, 90°, 180° and 270° (n a multiple of 4), so mapped onto an ellipse
+    its extreme points are exactly the semi-axes."""
+    angle = np.linspace(0.0, 2 * np.pi, n + 1)
+    return np.column_stack([np.cos(angle), np.sin(angle)])
 
 
 def _unit_sphere(n_lat: int = 11, n_lon: int = 24) -> tuple[F64, np.ndarray]:
@@ -520,7 +599,7 @@ def _farthest(points: F64) -> float:
     return float(norms.max()) if norms.size else 0.0
 
 
-def _earth(n_lat: int = 37, n_lon: int = 73) -> go.Surface:
+def _earth(scene: str, n_lat: int = 37, n_lon: int = 73) -> go.Surface:
     lat = np.linspace(-np.pi / 2, np.pi / 2, n_lat)[:, None]
     lon = np.linspace(-np.pi, np.pi, n_lon)[None, :]
     return go.Surface(
@@ -532,11 +611,11 @@ def _earth(n_lat: int = 37, n_lon: int = 73) -> go.Surface:
         showscale=False,
         lighting={"ambient": 0.9, "diffuse": 0.2, "specular": 0.0, "roughness": 1.0},
         hoverinfo="skip",
-        scene="scene",
+        scene=scene,
     )
 
 
-def _equator(n: int = 181) -> go.Scatter3d:
+def _equator(scene: str, n: int = 181) -> go.Scatter3d:
     lon = np.linspace(0.0, 2 * np.pi, n)
     return go.Scatter3d(
         x=EARTH_RE * np.cos(lon),
@@ -547,5 +626,5 @@ def _equator(n: int = 181) -> go.Scatter3d:
         line={"color": "#9aa7b4", "width": 2},
         showlegend=False,
         hoverinfo="skip",
-        scene="scene",
+        scene=scene,
     )

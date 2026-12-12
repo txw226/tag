@@ -3,6 +3,10 @@
 Views register traces here instead of building the figure themselves, so new views (RIC, stats, bubbles) only add
 traces, axis extents and readout rows: a static trace is drawn once, a moving trace is drawn at the first frame and
 resent in every frame with the fields its ``update`` returns for that grid index. Frames carry only moving traces.
+
+The figure is a grid of cells on top, each holding a 3D scene or a 2D panel, and time-series strips below it. A 2D
+panel shows two components of a 3D scene's box, so its initial ranges are that scene's: panels and the scene they
+project agree along every shared axis.
 """
 
 from collections.abc import Callable
@@ -15,11 +19,14 @@ import plotly.graph_objects as go
 
 from tag.viz._types import F64
 
-STRIPS_HEIGHT = 0.4  # fraction of the figure's height below the 3D scenes when there are strips
+STRIPS_HEIGHT = 0.4  # fraction of the figure's height below the grid when there are strips
 STRIP_X_DOMAIN = (0.08, 0.86)  # the strips' horizontal extent; each strip's legend sits to the right of it
+CELL_GAP = (0.06, 0.1)  # horizontal and vertical gaps between grid cells, as fractions of the grid (titles, ticks)
+GRID_PAD_BOTTOM = 0.07  # room below the bottom row for its tick labels and axis titles, as a fraction of the grid
 
 # Fields a moving trace resends per frame, as plotly trace properties (e.g. {"x": [...], "y": [...], "z": [...]}).
 type TraceUpdate = dict[str, Any]
+type Cell = tuple[int, int]  # (row, column) in the grid, row 0 at the top
 
 
 def frame_indices(n: int, max_frames: int) -> np.ndarray:
@@ -48,8 +55,27 @@ class _Moving:
 @dataclass
 class _Scene3D:
     title: str
+    cell: Cell
     axis_titles: tuple[str, str, str]
+    reversed_axes: tuple[bool, bool, bool]
     points: list[F64] = field(default_factory=list)  # (k, 3) arrays the fixed ranges must contain
+
+
+class PanelAxes(NamedTuple):
+    """The trace-side axis ids a 2D panel's traces go on (e.g. "x2", "y2") and the scene components they show."""
+
+    xaxis: str
+    yaxis: str
+    x: int  # component of the scene's box on the panel's x axis
+    y: int
+
+
+@dataclass
+class _Panel:
+    title: str
+    cell: Cell
+    scene: str
+    axes: PanelAxes
 
 
 class StripAxes(NamedTuple):
@@ -64,44 +90,62 @@ class StripAxes(NamedTuple):
 class _Strip:
     title: str
     y_range: tuple[float, float]
+    axes: StripAxes
 
 
 @dataclass
 class FigureBuilder:
-    """Collects traces, 3D scenes and readout rows, then builds the figure and its frames.
+    """Collects traces, scenes, panels, strips and readout rows, then builds the figure and its frames.
 
-    ``frames`` are the grid indices animated. Readout rows are per-frame strings the control bar shows; they and the
-    frame times live in ``layout.meta["tag_viz"]`` so the page script needs nothing beyond the figure.
+    ``frames`` are the grid indices animated, and ``grid`` the (rows, columns) of cells. Readout rows are per-frame
+    strings the control bar shows; they and the frame times live in ``layout.meta["tag_viz"]`` so the page script
+    needs nothing beyond the figure.
     """
 
     epoch: datetime
     ts: F64
     frames: np.ndarray
+    grid: tuple[int, int] = (1, 1)
     _traces: list[Any] = field(default_factory=list)
     _moving: list[_Moving] = field(default_factory=list)
     _scenes: dict[str, _Scene3D] = field(default_factory=dict)
-    _readout: list[dict[str, Any]] = field(default_factory=list)
+    _panels: list[_Panel] = field(default_factory=list)
     _strips: list[_Strip] = field(default_factory=list)
-    # Extra entries for layout.meta["tag_viz"], for the page script (e.g. "sun_trace": the Sun trace's meta tag).
+    _readout: list[dict[str, Any]] = field(default_factory=list)
+    _n_axes: int = 0  # 2D axis pairs handed out so far, panels and strips alike
+    # Extra entries for layout.meta["tag_viz"], for the page script (e.g. "sun_trace": the Sun traces' meta tag).
     page_meta: dict[str, Any] = field(default_factory=dict)
 
     def add_scene(
-        self, name: str, title: str, axis_titles: tuple[str, str, str] = ("x [km]", "y [km]", "z [km]")
-    ) -> None:
-        """Add a 3D scene (``"scene"``, ``"scene2"``, ...), laid out side by side in the order added."""
-        self._scenes[name] = _Scene3D(title, axis_titles)
+        self,
+        title: str,
+        cell: Cell,
+        axis_titles: tuple[str, str, str] = ("x [km]", "y [km]", "z [km]"),
+        reversed_axes: tuple[bool, bool, bool] = (False, False, False),
+    ) -> str:
+        """Add a 3D scene in ``cell``; returns its id ("scene", "scene2", ...). ``reversed_axes`` flips an axis's range,
+        here and in every panel showing that component."""
+        name = "scene" if not self._scenes else f"scene{len(self._scenes) + 1}"
+        self._scenes[name] = _Scene3D(title, cell, axis_titles, reversed_axes)
+        return name
+
+    def add_panel(self, title: str, cell: Cell, scene: str, x: int, y: int) -> PanelAxes:
+        """Add a 2D panel in ``cell`` showing components ``x`` and ``y`` of ``scene``'s box, on equal aspect, with
+        the scene's ranges (and reversals) as its initial ones; returns the ids its traces go on."""
+        axes = PanelAxes(*self._next_axes(), x, y)
+        self._panels.append(_Panel(title, cell, scene, axes))
+        return axes
 
     def add_strip(self, title: str, y_range: tuple[float, float]) -> StripAxes:
-        """Add a 2D time-series strip below the 3D scenes, titled ``title`` on its fixed y range ``y_range``.
+        """Add a 2D time-series strip below the grid, titled ``title`` on its fixed y range ``y_range``.
 
         Returns the ids to put on its traces: axes, and a legend of its own beside it (the figure's first legend is
         the satellites'). Strips are stacked top to bottom in the order added; the x axis is the elapsed time in
         seconds.
         """
-        self._strips.append(_Strip(title, y_range))
-        n = len(self._strips)
-        suffix = "" if n == 1 else str(n)
-        return StripAxes("x" + suffix, "y" + suffix, f"legend{n + 1}")
+        axes = StripAxes(*self._next_axes(), f"legend{len(self._strips) + 2}")
+        self._strips.append(_Strip(title, y_range, axes))
+        return axes
 
     def contain(self, scene: str, points: F64) -> None:
         """Make the scene's fixed, equal-span axis ranges contain ``points`` (..., 3); NaN rows are ignored."""
@@ -134,67 +178,124 @@ class FigureBuilder:
             )
             for j, k in enumerate(self.frames)
         ]
-        # All domains are set here: 3D scenes side by side on top, strips stacked below them.
-        scenes_bottom = STRIPS_HEIGHT if self._strips else 0.0
-        width = 1.0 / max(len(self._scenes), 1)
-        for j, (name, scene) in enumerate(self._scenes.items()):
-            fig.layout[name] = _scene_layout(scene, (j * width, (j + 1) * width), (scenes_bottom, 1.0))
-            fig.add_annotation(
-                text=scene.title,
-                x=(j + 0.5) * width,
-                y=1.0,
-                xref="paper",
-                yref="paper",
-                yanchor="bottom",
-                showarrow=False,
-            )
+        grid_bottom = STRIPS_HEIGHT if self._strips else 0.0
+        ranges = {name: _scene_ranges(scene) for name, scene in self._scenes.items()}
+        for name, scene in self._scenes.items():
+            x_domain, y_domain = self._cell_domain(scene.cell, grid_bottom)
+            fig.layout[name] = {
+                **{
+                    f"{axis}axis": {"range": r, "autorange": False, "title": {"text": title}}
+                    for axis, r, title in zip("xyz", ranges[name], scene.axis_titles, strict=True)
+                },
+                "aspectmode": "cube",
+                "domain": {"x": x_domain, "y": y_domain},
+            }
+            self._title(fig, scene.title, x_domain, y_domain)
+        for panel in self._panels:
+            x_domain, y_domain = self._cell_domain(panel.cell, grid_bottom)
+            scene = self._scenes[panel.scene]
+            x_id, y_id = panel.axes.xaxis, panel.axes.yaxis
+            # constrain="domain" keeps the ranges exactly and shrinks the panel to equal aspect, so panels with
+            # equal spans in equal cells come out the same size and line up along their shared axes.
+            fig.layout[_layout_key(x_id)] = {
+                "domain": x_domain,
+                "anchor": y_id,
+                "range": ranges[panel.scene][panel.axes.x],
+                "autorange": False,
+                "constrain": "domain",
+                "title": {"text": scene.axis_titles[panel.axes.x]},
+            }
+            fig.layout[_layout_key(y_id)] = {
+                "domain": y_domain,
+                "anchor": x_id,
+                "range": ranges[panel.scene][panel.axes.y],
+                "autorange": False,
+                "constrain": "domain",
+                "scaleanchor": x_id,
+                "scaleratio": 1,
+                "title": {"text": scene.axis_titles[panel.axes.y]},
+            }
+            self._title(fig, panel.title, x_domain, y_domain)
         self._layout_strips(fig)
         utc = [_utc(self.epoch + timedelta(seconds=float(self.ts[k]))) for k in self.frames]
         fig.update_layout(
             margin={"l": 0, "r": 0, "t": 30, "b": 0},
-            uirevision="tag-viz",  # keep the user's camera while frames play
+            uirevision="tag-viz",  # keep the user's camera and zoom while frames play
             meta={
                 "tag_viz": {
                     "frames": [str(j) for j in range(len(self.frames))],
                     "utc": utc,
                     "elapsed": [float(self.ts[k] - self.ts[0]) for k in self.frames],
                     "readout": self._readout,
+                    "grid_fraction": 1.0 - grid_bottom,  # the page sizes the figure so the grid fills the window
                     **self.page_meta,
                 }
             },
         )
         return fig
 
+    def _next_axes(self) -> tuple[str, str]:
+        self._n_axes += 1
+        suffix = "" if self._n_axes == 1 else str(self._n_axes)
+        return "x" + suffix, "y" + suffix
+
+    def _cell_domain(self, cell: Cell, grid_bottom: float) -> tuple[list[float], list[float]]:
+        """The cell's paper x and y domains in the grid above ``grid_bottom``."""
+        rows, cols = self.grid
+        row, col = cell
+        grid_height = 1.0 - grid_bottom
+        cells_bottom = grid_bottom + GRID_PAD_BOTTOM * grid_height if rows > 1 else grid_bottom
+        gap_x, gap_y = CELL_GAP[0], CELL_GAP[1] * grid_height
+        width = (1.0 - gap_x * (cols - 1)) / cols
+        height = (1.0 - cells_bottom - gap_y * (rows - 1)) / rows
+        left = col * (width + gap_x)
+        top = 1.0 - row * (height + gap_y)
+        bottom = cells_bottom if row == rows - 1 else top - height  # exact, not rounded below 0
+        right = 1.0 if col == cols - 1 else left + width
+        return [left, right], [bottom, top]
+
+    @staticmethod
+    def _title(fig: go.Figure, text: str, x_domain: list[float], y_domain: list[float]) -> None:
+        fig.add_annotation(
+            text=text,
+            x=0.5 * (x_domain[0] + x_domain[1]),
+            y=y_domain[1],
+            xref="paper",
+            yref="paper",
+            yanchor="bottom",
+            showarrow=False,
+        )
+
     def _layout_strips(self, fig: go.Figure) -> None:
         n = len(self._strips)
         if n == 0:
             return
         span = (0.0, float(self.ts[-1] - self.ts[0]))
-        # A gap below the 3D scenes, room for the time axis's labels at the bottom, and a gap between strips.
+        # A gap below the grid, room for the time axis's labels at the bottom, and a gap between strips.
         area_top, area_bottom, gap = STRIPS_HEIGHT - 0.06, 0.08, 0.04
         pitch = (area_top - area_bottom + gap) / n
+        first_x = self._strips[0].axes.xaxis
         for j, strip in enumerate(self._strips):
-            suffix = "" if j == 0 else str(j + 1)
             top = area_top - j * pitch
             xaxis: dict[str, Any] = {
                 "domain": list(STRIP_X_DOMAIN),
-                "anchor": "y" + suffix,
+                "anchor": strip.axes.yaxis,
                 "range": list(span),
                 "autorange": False,
                 "showticklabels": j == n - 1,
                 "title": {"text": "t [s]" if j == n - 1 else ""},
             }
             if j > 0:
-                xaxis["matches"] = "x"  # zooming one strip in time zooms them all
-            fig.layout["xaxis" + suffix] = xaxis
-            fig.layout["yaxis" + suffix] = {
+                xaxis["matches"] = first_x  # zooming one strip in time zooms them all
+            fig.layout[_layout_key(strip.axes.xaxis)] = xaxis
+            fig.layout[_layout_key(strip.axes.yaxis)] = {
                 "domain": [top - pitch + gap, top],
-                "anchor": "x" + suffix,
+                "anchor": strip.axes.xaxis,
                 "range": list(strip.y_range),
                 "autorange": False,
                 "title": {"text": strip.title},
             }
-            fig.layout[f"legend{j + 2}"] = {
+            fig.layout[strip.axes.legend] = {
                 "x": STRIP_X_DOMAIN[1] + 0.01,
                 "xanchor": "left",
                 "y": top,
@@ -203,19 +304,22 @@ class FigureBuilder:
             }
 
 
-def _scene_layout(scene: _Scene3D, x_domain: tuple[float, float], y_domain: tuple[float, float]) -> dict[str, Any]:
-    """Fixed ranges with one shared span on every axis, so ``aspectmode="cube"`` is true to scale."""
+def _layout_key(axis_id: str) -> str:
+    """The layout key of a trace-side axis id: "x" → "xaxis", "y3" → "yaxis3"."""
+    return axis_id[0] + "axis" + axis_id[1:]
+
+
+def _scene_ranges(scene: _Scene3D) -> list[list[float]]:
+    """Fixed ranges with one shared span on every axis, so ``aspectmode="cube"`` (and equal-aspect panels) are true
+    to scale; a reversed axis's range runs high to low."""
     pts = np.vstack(scene.points) if scene.points else np.zeros((1, 3))
     lo, hi = pts.min(axis=0), pts.max(axis=0)
     center = 0.5 * (lo + hi)
     half = 0.5 * 1.05 * float(np.max(hi - lo)) or 1.0
-    layout: dict[str, Any] = {
-        f"{axis}axis": {"range": [c - half, c + half], "autorange": False, "title": {"text": title}}
-        for axis, c, title in zip("xyz", center, scene.axis_titles, strict=True)
-    }
-    layout["aspectmode"] = "cube"
-    layout["domain"] = {"x": list(x_domain), "y": list(y_domain)}
-    return layout
+    return [
+        [float(c + half), float(c - half)] if rev else [float(c - half), float(c + half)]
+        for c, rev in zip(center, scene.reversed_axes, strict=True)
+    ]
 
 
 def _utc(t: datetime) -> str:
