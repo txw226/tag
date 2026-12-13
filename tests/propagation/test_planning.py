@@ -1,22 +1,30 @@
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 
 from tag.filtering.sims import formation
 from tag.propagation import (
+    EARTH_MU,
     Ephemeris,
     HyperbolicOrbitError,
     Satellite,
     TwoBodyOrbit,
     eci_to_ric,
+    plan_closing_speed_intercept,
     plan_intercept,
+    plan_rendezvous,
 )
+
+if TYPE_CHECKING:
+    from tag.propagation import LambertBranch
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 CHIEF = np.array([6778.0, 0.0, 0.0, 0.0, 6.9, 3.6])  # km, km/s: slightly eccentric, inclined LEO
 DEPUTY = np.array([6777.0, -20.0, 5.0, 0.02, 6.9, 3.6])  # a few tens of km away
 TARGET = np.array([0.5, -2.0, 0.1])  # RIC position about the chief, km
+TARGET_STATE = np.array([0.5, -2.0, 0.1, 0.0002, -0.0005, 0.0001])  # RIC state about the chief, km, km/s
 
 
 def arrival_ric(deputy: np.ndarray, chief: np.ndarray, tof: float, plan_manoeuvres: tuple) -> np.ndarray:
@@ -31,6 +39,80 @@ def test_intercept_reaches_the_target_ric_position_at_the_time_of_flight() -> No
     plan = plan_intercept(DEPUTY, CHIEF, 1800.0, TARGET)
     ric = arrival_ric(DEPUTY, CHIEF, 1800.0, plan.manoeuvres)
     np.testing.assert_allclose(ric[:3], TARGET, rtol=0, atol=1e-6)  # 1e-10 of |r2| is ~0.7 mm
+
+
+def test_rendezvous_reaches_the_target_ric_state_with_two_eci_manoeuvres() -> None:
+    plan = plan_rendezvous(DEPUTY, CHIEF, 1800.0, TARGET_STATE)
+    assert [(m.t, m.frame) for m in plan.manoeuvres] == [(0.0, "eci"), (1800.0, "eci")]
+    assert plan.total_dv == pytest.approx(sum(np.linalg.norm(m.dv) for m in plan.manoeuvres), rel=1e-15)
+    ric = arrival_ric(DEPUTY, CHIEF, 1800.0, plan.manoeuvres)
+    np.testing.assert_allclose(ric[:3], TARGET_STATE[:3], rtol=0, atol=1e-6)
+    np.testing.assert_allclose(ric[3:], TARGET_STATE[3:], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(eci_to_ric(TwoBodyOrbit(CHIEF).propagate(1800.0), plan.arrival_state), ric, atol=1e-9)
+
+
+@pytest.mark.parametrize("closing_speed", [0.002, 0.05])  # slower and faster than the coast's ~18 m/s
+def test_closing_speed_intercept_changes_only_the_closing_speed_on_arrival(closing_speed: float) -> None:
+    plan = plan_closing_speed_intercept(DEPUTY, CHIEF, 1800.0, TARGET, closing_speed)
+    assert [(m.t, m.frame) for m in plan.manoeuvres] == [(0.0, "eci"), (1800.0, "eci")]
+    assert plan.total_dv == pytest.approx(sum(np.linalg.norm(m.dv) for m in plan.manoeuvres), rel=1e-15)
+    before = arrival_ric(DEPUTY, CHIEF, 1800.0, plan.manoeuvres[:1])
+    after = arrival_ric(DEPUTY, CHIEF, 1800.0, plan.manoeuvres)
+    np.testing.assert_allclose(after[:3], TARGET, rtol=0, atol=1e-6)
+    assert np.linalg.norm(after[3:]) == pytest.approx(closing_speed, abs=1e-9)
+    direction = before[3:] / np.linalg.norm(before[3:])
+    np.testing.assert_allclose(after[3:] / np.linalg.norm(after[3:]), direction, rtol=0, atol=1e-6)
+
+
+def test_a_zero_closing_speed_leaves_the_deputy_at_rest_in_ric() -> None:
+    plan = plan_closing_speed_intercept(DEPUTY, CHIEF, 1800.0, TARGET, 0.0)
+    after = arrival_ric(DEPUTY, CHIEF, 1800.0, plan.manoeuvres)
+    np.testing.assert_allclose(after, [*TARGET, 0.0, 0.0, 0.0], rtol=0, atol=1e-6)
+    np.testing.assert_allclose(after[3:], 0.0, rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("closing_speed", [-0.001, np.nan])
+def test_a_negative_or_non_finite_closing_speed_is_refused(closing_speed: float) -> None:
+    with pytest.raises(ValueError, match="closing speed"):
+        plan_closing_speed_intercept(DEPUTY, CHIEF, 1800.0, TARGET, closing_speed)
+
+
+def test_a_closing_speed_with_no_arrival_direction_to_keep_is_refused() -> None:
+    # A deputy 1 s behind on a circular chief's orbit sits still in RIC: aimed at where it already is, ρ̇ = 0.
+    speed = np.sqrt(EARTH_MU / 6878.0)
+    chief = np.array([6878.0, 0.0, 0.0, 0.0, speed * np.cos(0.9), speed * np.sin(0.9)])  # circular, i ≈ 51.6°
+    deputy = TwoBodyOrbit(chief).propagate(-1.0)
+    with pytest.raises(ValueError, match="no direction"):
+        plan_closing_speed_intercept(deputy, chief, 1800.0, eci_to_ric(chief, deputy)[:3], 0.001)
+
+
+@pytest.mark.parametrize("branch", ["short_period", "long_period"])
+def test_multi_revolution_rendezvous_and_closing_speed_intercept_reach_their_targets(branch: LambertBranch) -> None:
+    tof = 9000.0  # above 1.5 periods of the ~5550 s LEO, so one revolution is feasible
+    rendezvous = plan_rendezvous(DEPUTY, CHIEF, tof, TARGET_STATE, revs=1, branch=branch)
+    assert (rendezvous.revs, rendezvous.branch) == (1, branch)
+    np.testing.assert_allclose(arrival_ric(DEPUTY, CHIEF, tof, rendezvous.manoeuvres), TARGET_STATE, rtol=0, atol=1e-6)
+    closing = plan_closing_speed_intercept(DEPUTY, CHIEF, tof, TARGET, 0.002, revs=1, branch=branch)
+    after = arrival_ric(DEPUTY, CHIEF, tof, closing.manoeuvres)
+    np.testing.assert_allclose(after[:3], TARGET, rtol=0, atol=1e-6)
+    assert np.linalg.norm(after[3:]) == pytest.approx(0.002, abs=1e-9)
+
+
+def test_two_manoeuvre_plans_refuse_a_hyperbolic_arc() -> None:
+    far_ahead = np.array([0.0, 2000.0, 0.0])
+    with pytest.raises(HyperbolicOrbitError, match="Lambert arc"):
+        plan_rendezvous(DEPUTY, CHIEF, 60.0, [*far_ahead, 0.0, 0.0, 0.0])
+    with pytest.raises(HyperbolicOrbitError, match="Lambert arc"):
+        plan_closing_speed_intercept(DEPUTY, CHIEF, 60.0, far_ahead, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("target", "match"),
+    [(TARGET, r"target RIC state must have shape \(6,\)"), ([0.0] * 5 + [np.nan], "target RIC state must be finite")],
+)
+def test_rendezvous_target_is_validated(target: np.ndarray, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        plan_rendezvous(DEPUTY, CHIEF, 1800.0, target)
 
 
 def test_intercept_total_dv_is_the_manoeuvre_magnitude_and_arrival_state_matches_the_flown_deputy() -> None:

@@ -38,7 +38,7 @@ from tag.propagation._propagation import (
 from tag.propagation.ephemeris import Ephemeris, Satellite
 from tag.propagation.geometry import inter_satellite_range, sun_angle
 from tag.propagation.manoeuvre import Manoeuvre, ManoeuvreFrame, check_manoeuvre_times
-from tag.propagation.planning import ManoeuvrePlan, plan_intercept
+from tag.propagation.planning import ManoeuvrePlan, plan_closing_speed_intercept, plan_intercept, plan_rendezvous
 from tag.propagation.ric import (
     covariance_to_ric,
     eci_to_ric,
@@ -92,7 +92,9 @@ __all__ = [
     "keplerian_to_cartesian",
     "mean_to_osculating",
     "osculating_to_mean",
+    "plan_closing_speed_intercept",
     "plan_intercept",
+    "plan_rendezvous",
     "propagate_many",
     "ric_basis",
     "ric_relative_position",

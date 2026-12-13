@@ -16,7 +16,7 @@ import numpy.typing as npt
 from tag.propagation._propagation import EARTH_MU, HyperbolicOrbitError, TwoBodyOrbit, solve_lambert
 from tag.propagation._types import F64
 from tag.propagation.manoeuvre import Manoeuvre
-from tag.propagation.ric import ric_to_eci
+from tag.propagation.ric import eci_to_ric, ric_to_eci, vector_from_ric
 
 if TYPE_CHECKING:
     from tag.propagation import LambertBranch
@@ -57,6 +57,10 @@ class ManoeuvrePlan:
         """The same plan with every manoeuvre time offset by ``t0`` seconds, e.g. to the run time of its states."""
         moved = tuple(Manoeuvre(m.t + t0, m.dv, m.frame) for m in self.manoeuvres)
         return ManoeuvrePlan(moved, self.revs, self.branch, self.arrival_state)
+
+
+_STILL_TOLERANCE = 1e-11
+"""An arrival RIC speed at or below this fraction of the arc's ECI arrival speed |v₂| has no direction to keep."""
 
 
 class _LambertArc(NamedTuple):
@@ -138,3 +142,75 @@ def plan_intercept(
     arc = _lambert_arc(deputy_state, chief_state, tof, target_position_ric, revs, branch, retrograde, mu)
     departure = Manoeuvre(0.0, arc.v1 - deputy_state[3:])
     return ManoeuvrePlan((departure,), revs, branch, np.concatenate([arc.r2, arc.v2]))
+
+
+def plan_rendezvous(
+    deputy: npt.ArrayLike,
+    chief: npt.ArrayLike,
+    tof: float,
+    target_ric_state: npt.ArrayLike,
+    *,
+    revs: int = 0,
+    branch: LambertBranch | None = None,
+    retrograde: bool = False,
+    mu: float = EARTH_MU,
+) -> ManoeuvrePlan:
+    """Plan ECI manoeuvres at t = 0 and t = ``tof`` that put the deputy at ``target_ric_state`` about the chief.
+
+    As `plan_intercept`, but the target (6,) is an RIC state [ρ, ρ̇] (``ρ̇`` the rate in the rotating frame, as
+    `eci_to_ric`), and the arrival manoeuvre matches the target's ECI velocity, Δv = v_target − v₂.
+
+    Raises as `plan_intercept`, and ``ValueError`` for a target not finite with shape (6,).
+    """
+    deputy_state, chief_state = _state(deputy, "deputy"), _state(chief, "chief")
+    target = np.array(target_ric_state, dtype=np.float64)
+    if target.shape != (6,):
+        raise ValueError(f"target RIC state must have shape (6,), got {target.shape}")
+    if not np.all(np.isfinite(target)):
+        raise ValueError(f"target RIC state must be finite, got {target}")
+    arc = _lambert_arc(deputy_state, chief_state, tof, target[:3], revs, branch, retrograde, mu)
+    v_target = ric_to_eci(arc.chief_arrival, target)[3:]
+    manoeuvres = (Manoeuvre(0.0, arc.v1 - deputy_state[3:]), Manoeuvre(tof, v_target - arc.v2))
+    return ManoeuvrePlan(manoeuvres, revs, branch, np.concatenate([arc.r2, v_target]))
+
+
+def plan_closing_speed_intercept(
+    deputy: npt.ArrayLike,
+    chief: npt.ArrayLike,
+    tof: float,
+    target_position_ric: npt.ArrayLike,
+    closing_speed: float,
+    *,
+    revs: int = 0,
+    branch: LambertBranch | None = None,
+    retrograde: bool = False,
+    mu: float = EARTH_MU,
+) -> ManoeuvrePlan:
+    """Plan ECI manoeuvres at t = 0 and t = ``tof``: reach ``target_position_ric`` at ``closing_speed`` in RIC.
+
+    As `plan_intercept`, plus an arrival manoeuvre along the deputy's arrival RIC velocity ρ̇ (the rate in the
+    rotating frame, as `eci_to_ric`) with magnitude ``closing_speed`` − |ρ̇|. A Δv changes ρ̇ by exactly its
+    rotation into RIC axes, so the arrival manoeuvre changes only the closing speed and keeps the direction of
+    approach. ``closing_speed`` = 0 leaves the deputy at rest in RIC.
+
+    Raises as `plan_intercept`, and ``ValueError`` for a ``closing_speed`` not finite and ≥ 0, or > 0 when |ρ̇| is
+    at most 1e-11·|v₂| (the coasting deputy is still in RIC, so there is no direction to keep).
+    """
+    if not np.isfinite(closing_speed) or closing_speed < 0.0:
+        raise ValueError(f"closing speed must be finite and >= 0, got {closing_speed}")
+    deputy_state, chief_state = _state(deputy, "deputy"), _state(chief, "chief")
+    arc = _lambert_arc(deputy_state, chief_state, tof, target_position_ric, revs, branch, retrograde, mu)
+    rate = eci_to_ric(arc.chief_arrival, np.concatenate([arc.r2, arc.v2]))[3:]
+    speed = float(np.linalg.norm(rate))
+    if speed <= _STILL_TOLERANCE * float(np.linalg.norm(arc.v2)):
+        if closing_speed > 0.0:
+            raise ValueError(
+                f"the deputy arrives at rest in RIC (|ρ̇| = {speed:.3g}), so there is no direction to keep "
+                f"for closing speed {closing_speed}"
+            )
+        dv_ric = -rate
+    else:
+        dv_ric = (closing_speed - speed) / speed * rate
+    dv = vector_from_ric(arc.chief_arrival, dv_ric)
+    manoeuvres = (Manoeuvre(0.0, arc.v1 - deputy_state[3:]), Manoeuvre(tof, dv))
+    return ManoeuvrePlan(manoeuvres, revs, branch, np.concatenate([arc.r2, arc.v2 + dv]))
