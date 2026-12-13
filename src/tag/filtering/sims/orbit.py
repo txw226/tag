@@ -12,7 +12,9 @@ error of about (n dt)^2 in the kick (1e-4 for LEO at 10 s), so the filter's
 ``Q = sigma^2 Gamma Gamma^T`` matches the truth's noise.
 
 The filter model's ``f`` is the same two-body propagation and ``F_jac`` its
-closed-form state transition matrix. The measurement is a 3D
+closed-form state transition matrix. Both take an optional control
+``u = [dv_x, dv_y, dv_z (ECI), tau]``, a known impulsive manoeuvre ``tau`` in
+(0, dt] seconds into the step; ``None`` or an all-NaN row is no burn. The measurement is a 3D
 :class:`~tag.filtering.sensors.GnssPosition` fix. An EKF update can produce
 a posterior that is not an elliptic orbit (e >= 1, e.g. from a wild
 measurement), which ``TwoBodyOrbit`` cannot propagate; :func:`make_filter`
@@ -58,29 +60,64 @@ class OrbitModel:
     Q: NDArray  # (6, 6)
     Gamma: NDArray  # (6, 3) maps acceleration noise into the state
     gnss: GnssPosition
-    # One-entry cache, so the EKF's f(x) and F_jac(x) for the same x share one propagation.
-    # Keyed on dt and mu too, so reassigning either can't serve a stale result.
-    _cache_key: tuple[bytes, float, float] | None = field(default=None, init=False, repr=False, compare=False)
+    # One-entry cache, so the EKF's f(x, u) and F_jac(x, u) for the same x and u share one
+    # propagation. Keyed on dt and mu too, so reassigning either can't serve a stale result.
+    _cache_key: tuple[bytes, float, float, bytes | None] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     _cache: tuple[NDArray, NDArray] | None = field(default=None, init=False, repr=False, compare=False)
 
-    def _propagate_with_stm(self, x: NDArray) -> tuple[NDArray, NDArray]:
+    def _burn(self, u: ArrayLike | None) -> NDArray | None:
+        """Validated control ``[dv_x, dv_y, dv_z, tau]``, or None for no burn (``None`` or all NaN)."""
+        if u is None:
+            return None
+        u = np.asarray(u, dtype=float)
+        if u.shape != (4,):
+            raise ValueError(f"control u must have shape (4,) [dv_x, dv_y, dv_z, tau], got {u.shape}")
+        if np.isnan(u).all():
+            return None
+        if not np.isfinite(u).all():
+            raise ValueError(f"control u must be all finite or all NaN (no burn), got {u}")
+        if not 0.0 < u[3] <= self.dt:
+            raise ValueError(f"burn offset tau must be in (0, dt = {self.dt}], got {u[3]}")
+        return u
+
+    def _propagate_with_stm(self, x: NDArray, u: ArrayLike | None) -> tuple[NDArray, NDArray]:
         x = np.ascontiguousarray(x, dtype=float)
-        key = (x.tobytes(), self.dt, self.mu)
+        burn = self._burn(u)
+        key = (x.tobytes(), self.dt, self.mu, None if burn is None else burn.tobytes())
         if self._cache is None or key != self._cache_key:
-            self._cache = TwoBodyOrbit(x, self.mu).propagate_with_stm(self.dt)
+            if burn is None:
+                self._cache = TwoBodyOrbit(x, self.mu).propagate_with_stm(self.dt)
+            else:
+                # Propagate to the burn, add dv, propagate the rest; dv is constant, so the
+                # Jacobian is the chained state transition matrix.
+                tau = float(burn[3])
+                x1, stm = TwoBodyOrbit(x, self.mu).propagate_with_stm(tau)
+                x1 = x1.copy()
+                x1[3:] += burn[:3]
+                if tau < self.dt:
+                    x1, stm2 = TwoBodyOrbit(x1, self.mu).propagate_with_stm(self.dt - tau)
+                    stm = stm2 @ stm
+                self._cache = (x1, stm)
             self._cache_key = key
         return self._cache
 
-    def f(self, x: NDArray, u: NDArray | None = None) -> NDArray:
-        """Filter transition: two-body propagation over ``dt``. ``u`` is unused.
+    def f(self, x: NDArray, u: ArrayLike | None = None) -> NDArray:
+        """Filter transition: two-body propagation over ``dt``, through a known burn if any.
 
-        Raises ``HyperbolicOrbitError`` if ``x`` is not an elliptic orbit.
+        ``u = [dv_x, dv_y, dv_z, tau]`` is an impulsive manoeuvre: ``dv`` (km/s, ECI) added
+        ``tau`` in (0, dt] seconds into the step (``tau = dt``: at its end). ``None`` or an
+        all-NaN ``u`` is no burn. Raises ``ValueError`` for a wrong shape, a partly
+        non-finite ``u`` or ``tau`` outside (0, dt], and ``HyperbolicOrbitError`` if ``x``
+        (or the post-burn state) is not an elliptic orbit.
         """
-        return self._propagate_with_stm(x)[0].copy()
+        return self._propagate_with_stm(x, u)[0].copy()
 
-    def F_jac(self, x: NDArray, u: NDArray | None = None) -> NDArray:
-        """Exact Jacobian of :meth:`f`: the two-body state transition matrix over ``dt``."""
-        return self._propagate_with_stm(x)[1].copy()
+    def F_jac(self, x: NDArray, u: ArrayLike | None = None) -> NDArray:
+        """Exact Jacobian of :meth:`f`: the two-body state transition matrix over ``dt``,
+        chained through the burn (``Phi2 @ Phi1``) when ``u`` has one."""
+        return self._propagate_with_stm(x, u)[1].copy()
 
     def accept_posterior(self, x: NDArray, P: NDArray) -> bool:
         """``accept_posterior`` hook for the EKF: reject posteriors that aren't elliptic orbits."""
