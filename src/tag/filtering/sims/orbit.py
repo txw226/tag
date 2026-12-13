@@ -163,23 +163,35 @@ def make_filter(
     would leave a hyperbolic (or otherwise unpropagatable) state is a rejected
     update. Feed it ``run.measurements[1:]`` afterwards.
     """
-    m = run.model
-    z0 = run.measurements[0]
+    return _make_orbit_filter(run.model, run.measurements[0], velocity_guess, velocity_std, max_consecutive_unabsorbed)
+
+
+def _make_orbit_filter(
+    model: OrbitModel,
+    z0: ArrayLike,
+    velocity_guess: ArrayLike,
+    velocity_std: float,
+    max_consecutive_unabsorbed: int | None = None,
+) -> ExtendedKalmanFilter:
+    """Shared body of the orbit sims' ``make_filter``: an EKF on ``model`` started at the
+    position fix ``z0`` (covariance R) and ``velocity_guess`` (``velocity_std`` per axis),
+    rejecting non-elliptic posteriors. ``z0`` must not be missing (NaN)."""
+    z0 = np.asarray(z0, dtype=float).reshape(3)
     if np.isnan(z0).any():
         raise ValueError("the first measurement is missing; make_filter initializes from it")
     x0 = np.concatenate([z0, np.asarray(velocity_guess, dtype=float).reshape(3)])
     P0 = np.zeros((6, 6))
-    P0[:3, :3] = m.gnss.R
+    P0[:3, :3] = model.gnss.R
     P0[3:, 3:] = velocity_std**2 * np.eye(3)
     return ExtendedKalmanFilter(
-        f=m.f,
-        h=m.gnss.h,
-        Q=m.Q,
-        R=m.gnss.R,
+        f=model.f,
+        h=model.gnss.h,
+        Q=model.Q,
+        R=model.gnss.R,
         x0=x0,
         P0=P0,
-        F_jac=m.F_jac,
-        H_jac=m.gnss.H_jac,
-        accept_posterior=m.accept_posterior,
+        F_jac=model.F_jac,
+        H_jac=model.gnss.H_jac,
+        accept_posterior=model.accept_posterior,
         max_consecutive_unabsorbed=max_consecutive_unabsorbed,
     )
