@@ -6,6 +6,7 @@ satellite can have both a truth and an estimate ephemeris.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -14,6 +15,8 @@ import numpy.typing as npt
 
 from tag.propagation._propagation import TwoBodyOrbit
 from tag.propagation.epoch import calendar_epoch_utc
+from tag.propagation.manoeuvre import Manoeuvre
+from tag.propagation.ric import vector_from_ric
 
 
 @dataclass(frozen=True)
@@ -85,14 +88,42 @@ class Ephemeris:
                 )
 
     @classmethod
-    def from_two_body_orbit(cls, orbit: TwoBodyOrbit, epoch: datetime, ts: npt.ArrayLike) -> Ephemeris:
-        """Propagate ``orbit`` to every offset in ``ts``; no covariances.
+    def from_two_body_orbit(
+        cls, orbit: TwoBodyOrbit, epoch: datetime, ts: npt.ArrayLike, manoeuvres: Sequence[Manoeuvre] = ()
+    ) -> Ephemeris:
+        """Propagate ``orbit`` to every offset in ``ts``, through any ``manoeuvres``; no covariances.
 
         ``TwoBodyOrbit`` holds no calendar epoch, so the caller must pass as ``epoch`` the calendar epoch that
-        the orbit's state corresponds to (its ``dt = 0``).
+        the orbit's state corresponds to (its ``dt = 0``). Each manoeuvre is applied exactly at its time,
+        even between grid points: propagate to the burn, add its Δv, then propagate on from the post-burn
+        state, so a burn exactly on a grid time gives the post-burn state in that row. Burn times must be
+        ≥ 0 and strictly increasing (``ValueError`` otherwise). With no manoeuvres the states equal
+        ``orbit.propagate_many(ts)`` bit for bit.
         """
         times = np.asarray(ts, dtype=np.float64)
-        return cls(epoch, times, orbit.propagate_many(times))
+        _check_burn_times(manoeuvres)
+        states = orbit.propagate_many(times)
+        t_start = 0.0
+        for burn in manoeuvres:
+            pre = orbit.propagate(burn.t - t_start)
+            post = pre.copy()
+            post[3:] += vector_from_ric(pre, burn.dv) if burn.frame == "ric" else burn.dv
+            orbit, t_start = TwoBodyOrbit(post, orbit.mu), burn.t
+            after = times > t_start
+            if after.any():
+                states[after] = orbit.propagate_many(times[after] - t_start)
+            states[times == t_start] = post  # exactly the post-burn state, not a round trip through the orbit
+        return cls(epoch, times, states)
+
+
+def _check_burn_times(manoeuvres: Sequence[Manoeuvre]) -> None:
+    previous = None
+    for index, burn in enumerate(manoeuvres):
+        if burn.t < 0.0:
+            raise ValueError(f"manoeuvre {index} time must be >= 0, got {burn.t}")
+        if previous is not None and burn.t <= previous:
+            raise ValueError(f"manoeuvre times must be strictly increasing, fails at index {index} (t = {burn.t})")
+        previous = burn.t
 
 
 def _read_only_copy(array: npt.ArrayLike) -> npt.NDArray[np.float64]:

@@ -35,6 +35,7 @@ from tag.propagation._propagation import (
 )
 from tag.propagation.ephemeris import Ephemeris, Satellite
 from tag.propagation.geometry import inter_satellite_range, sun_angle
+from tag.propagation.manoeuvre import Manoeuvre, ManoeuvreFrame
 from tag.propagation.ric import (
     covariance_to_ric,
     eci_to_ric,
@@ -68,6 +69,8 @@ __all__ = [
     "AnomalyKind",
     "Ephemeris",
     "HyperbolicOrbitError",
+    "Manoeuvre",
+    "ManoeuvreFrame",
     "Satellite",
     "TwoBodyOrbit",
     "cartesian_to_equinoctial",
