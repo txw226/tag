@@ -12,7 +12,6 @@ from tag.propagation import (
     Satellite,
     TwoBodyOrbit,
     keplerian_to_cartesian,
-    vector_from_ric,
 )
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
@@ -49,19 +48,19 @@ def energy(states):
 
 
 def test_noise_free_truth_equals_the_manoeuvre_aware_ephemeris():
-    burns = [
+    manoeuvres = [
         Manoeuvre(0.0, [0.0, 2e-4, 0.0], frame="ric"),  # at time zero: row 0 is post-burn
         Manoeuvre(1234.5, [1e-4, -2e-4, 3e-4]),  # between grid points
         Manoeuvre(2000.0, [5e-4, 0.0, -1e-4], frame="ric"),  # on a grid time
         Manoeuvre(2003.0, [0.0, 1e-4, 0.0], frame="ric"),  # just after it, in the next step
     ]
-    run = simulate(EPOCH, {CHIEF: LEO}, DT, 3000.0, 0.0, 0.0, np.random.default_rng(0), manoeuvres={CHIEF: burns})
-    expected = Ephemeris.from_two_body_orbit(TwoBodyOrbit(LEO), EPOCH, run.t, burns)
+    run = simulate(EPOCH, {CHIEF: LEO}, DT, 3000.0, 0.0, 0.0, np.random.default_rng(0), manoeuvres={CHIEF: manoeuvres})
+    expected = Ephemeris.from_two_body_orbit(TwoBodyOrbit(LEO), EPOCH, run.t, manoeuvres)
     np.testing.assert_allclose(run.truth[CHIEF].eci_states, expected.eci_states, rtol=0, atol=1e-8)
-    assert run.manoeuvres[CHIEF] == tuple(burns)
+    assert run.manoeuvres[CHIEF] == tuple(manoeuvres)
 
 
-def test_a_burn_leaves_position_continuous_and_adds_exactly_dv_and_energy_is_conserved_between_burns():
+def test_a_manoeuvre_leaves_position_continuous_and_adds_exactly_dv_and_energy_is_conserved_between_manoeuvres():
     dv = np.array([1e-3, -2e-3, 5e-4])  # km/s
     k = 120  # the burn is on grid time k, so row k is post-burn
     run = simulate(
@@ -77,18 +76,22 @@ def test_a_burn_leaves_position_continuous_and_adds_exactly_dv_and_energy_is_con
     assert abs(after[0] - before[0]) > 1e-3  # km^2/s^2: the burn did change the orbit
 
 
-def test_the_same_burn_on_two_grids_gives_the_same_later_state():
-    burn = Manoeuvre(1234.5, [0.0, 1e-3, 2e-4], frame="ric")
-    fine = simulate(EPOCH, {CHIEF: LEO}, 5.0, 3000.0, 0.0, 0.0, np.random.default_rng(0), manoeuvres={CHIEF: [burn]})
-    coarse = simulate(EPOCH, {CHIEF: LEO}, 30.0, 3000.0, 0.0, 0.0, np.random.default_rng(0), manoeuvres={CHIEF: [burn]})
+def test_the_same_manoeuvre_on_two_grids_gives_the_same_later_state():
+    manoeuvre = Manoeuvre(1234.5, [0.0, 1e-3, 2e-4], frame="ric")
+    fine = simulate(
+        EPOCH, {CHIEF: LEO}, 5.0, 3000.0, 0.0, 0.0, np.random.default_rng(0), manoeuvres={CHIEF: [manoeuvre]}
+    )
+    coarse = simulate(
+        EPOCH, {CHIEF: LEO}, 30.0, 3000.0, 0.0, 0.0, np.random.default_rng(0), manoeuvres={CHIEF: [manoeuvre]}
+    )
     x_fine, x_coarse = fine.truth[CHIEF].eci_states[-1], coarse.truth[CHIEF].eci_states[-1]
     np.testing.assert_allclose(x_fine[:3], x_coarse[:3], rtol=1e-9 * 6878.0 / np.linalg.norm(x_fine[:3]))
     np.testing.assert_allclose(x_fine, x_coarse, rtol=0, atol=1e-9 * np.abs(x_fine).max())
 
 
-def test_virtual_chief_is_two_body_propagation_of_the_given_state_even_with_a_burn_at_time_zero():
-    burns = {CHIEF: [Manoeuvre(0.0, [0.0, 1e-3, 0.0], frame="ric"), Manoeuvre(500.0, [1e-3, 0.0, 0.0])]}
-    run = simulate(EPOCH, {CHIEF: LEO}, DT, 1000.0, ACCEL_STD, POS_STD, np.random.default_rng(3), manoeuvres=burns)
+def test_virtual_chief_is_two_body_propagation_of_the_given_state_even_with_a_manoeuvre_at_time_zero():
+    manoeuvres = {CHIEF: [Manoeuvre(0.0, [0.0, 1e-3, 0.0], frame="ric"), Manoeuvre(500.0, [1e-3, 0.0, 0.0])]}
+    run = simulate(EPOCH, {CHIEF: LEO}, DT, 1000.0, ACCEL_STD, POS_STD, np.random.default_rng(3), manoeuvres=manoeuvres)
     virtual = run.virtual_chief(CHIEF)
     assert virtual.epoch == EPOCH
     assert virtual.covariances is None
@@ -98,10 +101,19 @@ def test_virtual_chief_is_two_body_propagation_of_the_given_state_even_with_a_bu
 
 
 def test_adding_a_satellite_does_not_change_the_first_ones_truth_or_fixes():
-    burns = {CHIEF: [Manoeuvre(400.0, [1e-3, 0.0, 0.0])]}
-    alone = simulate(EPOCH, {CHIEF: LEO}, DT, 1000.0, ACCEL_STD, POS_STD, np.random.default_rng(5), manoeuvres=burns)
+    manoeuvres = {CHIEF: [Manoeuvre(400.0, [1e-3, 0.0, 0.0])]}
+    alone = simulate(
+        EPOCH, {CHIEF: LEO}, DT, 1000.0, ACCEL_STD, POS_STD, np.random.default_rng(5), manoeuvres=manoeuvres
+    )
     both = simulate(
-        EPOCH, {CHIEF: LEO, DEPUTY: LEO_2}, DT, 1000.0, ACCEL_STD, POS_STD, np.random.default_rng(5), manoeuvres=burns
+        EPOCH,
+        {CHIEF: LEO, DEPUTY: LEO_2},
+        DT,
+        1000.0,
+        ACCEL_STD,
+        POS_STD,
+        np.random.default_rng(5),
+        manoeuvres=manoeuvres,
     )
     np.testing.assert_array_equal(both.truth[CHIEF].eci_states, alone.truth[CHIEF].eci_states)
     np.testing.assert_array_equal(both.measurements[CHIEF], alone.measurements[CHIEF])
@@ -125,9 +137,9 @@ def test_a_manoeuvre_for_an_unknown_satellite_is_rejected():
 
 @pytest.mark.parametrize("times", [(200.0, 100.0), (100.0, 100.0)])
 def test_manoeuvres_out_of_order_or_tied_are_rejected(times):
-    burns = {CHIEF: [Manoeuvre(t, [1e-4, 0, 0]) for t in times]}
+    manoeuvres = {CHIEF: [Manoeuvre(t, [1e-4, 0, 0]) for t in times]}
     with pytest.raises(ValueError, match="strictly increasing"):
-        simulate(EPOCH, {CHIEF: LEO}, DT, 1000.0, 0.0, 0.0, np.random.default_rng(0), burns)
+        simulate(EPOCH, {CHIEF: LEO}, DT, 1000.0, 0.0, 0.0, np.random.default_rng(0), manoeuvres)
 
 
 def test_fixes_are_nan_off_rate_and_masking_does_not_shift_the_rng_stream():
@@ -144,9 +156,16 @@ def test_fixes_are_nan_off_rate_and_masking_does_not_shift_the_rng_stream():
 
 
 def golden_run():
-    burns = {CHIEF: [Manoeuvre(25.0, [0.0, 1e-3, 0.0], frame="ric")]}
+    manoeuvres = {CHIEF: [Manoeuvre(25.0, [0.0, 1e-3, 0.0], frame="ric")]}
     return simulate(
-        EPOCH, {CHIEF: LEO, DEPUTY: LEO_2}, DT, 60.0, ACCEL_STD, POS_STD, np.random.default_rng(42), manoeuvres=burns
+        EPOCH,
+        {CHIEF: LEO, DEPUTY: LEO_2},
+        DT,
+        60.0,
+        ACCEL_STD,
+        POS_STD,
+        np.random.default_rng(42),
+        manoeuvres=manoeuvres,
     )
 
 
@@ -219,11 +238,18 @@ def test_golden_ekf_with_the_manoeuvre_known():
     np.testing.assert_allclose(res.P_post[-1][0, 3], 1.0715567188871657e-06, rtol=1e-9)
 
 
-def test_controls_line_up_with_the_burns_and_are_nan_elsewhere():
+def test_controls_line_up_with_the_manoeuvres_and_are_nan_elsewhere():
     mid, on_grid = Manoeuvre(1234.5, [1e-4, -2e-4, 3e-4]), Manoeuvre(2000.0, [5e-4, 0.0, -1e-4], frame="ric")
-    burns = {CHIEF: [Manoeuvre(0.0, [0.0, 2e-4, 0.0], frame="ric"), mid, on_grid]}
+    manoeuvres = {CHIEF: [Manoeuvre(0.0, [0.0, 2e-4, 0.0], frame="ric"), mid, on_grid]}
     run = simulate(
-        EPOCH, {CHIEF: LEO, DEPUTY: LEO_2}, DT, 3000.0, ACCEL_STD, POS_STD, np.random.default_rng(4), manoeuvres=burns
+        EPOCH,
+        {CHIEF: LEO, DEPUTY: LEO_2},
+        DT,
+        3000.0,
+        ACCEL_STD,
+        POS_STD,
+        np.random.default_rng(4),
+        manoeuvres=manoeuvres,
     )
     controls = run.controls[CHIEF]
     assert controls.shape == (len(run.t) - 1, 4)
@@ -233,17 +259,16 @@ def test_controls_line_up_with_the_burns_and_are_nan_elsewhere():
     assert np.flatnonzero(~np.isnan(controls).all(axis=1)).tolist() == sorted(rows)
     assert not np.isnan(controls[sorted(rows)]).any()
     states = run.truth[CHIEF].eci_states
-    for row, (burn, tau) in rows.items():
+    for row, (manoeuvre, tau) in rows.items():
         assert controls[row, 3] == tau
-        pre_burn = TwoBodyOrbit(states[row]).propagate(tau)  # the true pre-burn state
-        expected = burn.dv if burn.frame == "eci" else vector_from_ric(pre_burn, burn.dv)
-        np.testing.assert_allclose(controls[row, :3], expected, rtol=0, atol=1e-15)
+        pre = TwoBodyOrbit(states[row]).propagate(tau)  # the true pre-burn state
+        np.testing.assert_allclose(controls[row, :3], manoeuvre.dv_eci(pre), rtol=0, atol=1e-15)
 
 
-def test_two_burns_of_one_satellite_in_one_step_are_rejected():
-    burns = {CHIEF: [Manoeuvre(2001.0, [1e-4, 0, 0]), Manoeuvre(2003.0, [1e-4, 0, 0])]}
+def test_two_manoeuvres_of_one_satellite_in_one_step_are_rejected():
+    manoeuvres = {CHIEF: [Manoeuvre(2001.0, [1e-4, 0, 0]), Manoeuvre(2003.0, [1e-4, 0, 0])]}
     with pytest.raises(ValueError, match="same filter step"):
-        simulate(EPOCH, {CHIEF: LEO}, DT, 3000.0, 0.0, 0.0, np.random.default_rng(0), burns)
+        simulate(EPOCH, {CHIEF: LEO}, DT, 3000.0, 0.0, 0.0, np.random.default_rng(0), manoeuvres)
 
 
 def test_make_filter_starts_at_the_satellites_first_fix_and_rejects_non_elliptic_posteriors():
@@ -261,8 +286,8 @@ def test_make_filter_starts_at_the_satellites_first_fix_and_rejects_non_elliptic
 # --- NEES with the manoeuvre known or unmodelled -----------------------------------------------
 
 NEES_T_MAX = 1200.0  # s
-NEES_BURN = Manoeuvre(605.0, [2e-4, 1e-3, -5e-4], frame="ric")  # ~1.1 m/s, mid-step
-NEES_BURN_STEP = 60  # the filter step (row of measurements[1:]) holding the burn: 600 s -> 610 s
+NEES_MANOEUVRE = Manoeuvre(605.0, [2e-4, 1e-3, -5e-4], frame="ric")  # ~1.1 m/s, mid-step
+NEES_MANOEUVRE_STEP = 60  # the filter step (row of measurements[1:]) holding the burn: 600 s -> 610 s
 
 
 def nees_runs(known: bool, runs: int = 30, seed: int = 7) -> NDArray:
@@ -273,7 +298,9 @@ def nees_runs(known: bool, runs: int = 30, seed: int = 7) -> NDArray:
     for _ in range(runs):
         x0 = LEO.copy()
         x0[3:] += VEL_STD * rng.standard_normal(3)
-        run = simulate(EPOCH, {CHIEF: x0}, DT, NEES_T_MAX, ACCEL_STD, POS_STD, rng, manoeuvres={CHIEF: [NEES_BURN]})
+        run = simulate(
+            EPOCH, {CHIEF: x0}, DT, NEES_T_MAX, ACCEL_STD, POS_STD, rng, manoeuvres={CHIEF: [NEES_MANOEUVRE]}
+        )
         ekf = make_filter(run, CHIEF, velocity_guess=LEO[3:], velocity_std=VEL_STD)
         res = ekf.filter(run.measurements[CHIEF][1:], us=run.controls[CHIEF] if known else None)
         err = res.x_post - run.truth[CHIEF].eci_states[1:]
@@ -286,15 +313,44 @@ def nees_runs(known: bool, runs: int = 30, seed: int = 7) -> NDArray:
 NEES_BOUNDS = (5.45, 6.6)
 
 
-def test_nees_is_consistent_through_a_known_burn():
+def test_nees_is_consistent_through_a_known_manoeuvre():
     nees = nees_runs(known=True)
     lo, hi = NEES_BOUNDS
     assert lo < nees.mean() < hi
-    assert lo < nees[:, NEES_BURN_STEP:].mean() < hi
+    assert lo < nees[:, NEES_MANOEUVRE_STEP:].mean() < hi
 
 
-def test_nees_after_an_unmodelled_burn_is_above_the_upper_bound():
+def test_nees_after_an_unmodelled_manoeuvre_is_above_the_upper_bound():
     nees = nees_runs(known=False)
     lo, hi = NEES_BOUNDS
-    assert lo < nees[:, :NEES_BURN_STEP].mean() < hi  # the same filter, consistent until the burn
-    assert nees[:, NEES_BURN_STEP:].mean() > hi
+    assert lo < nees[:, :NEES_MANOEUVRE_STEP].mean() < hi  # the same filter, consistent until the burn
+    assert nees[:, NEES_MANOEUVRE_STEP:].mean() > hi
+
+
+@pytest.mark.parametrize("k", [3, 7, 10])
+def test_a_manoeuvre_on_an_inexact_grid_time_has_tau_dt(k):
+    # dt = 0.1 isn't representable, so k * dt - t[k - 1] rounds to just above dt for some k.
+    dt = 0.1
+    manoeuvre = Manoeuvre(dt * k, [1e-3, 0.0, 0.0])
+    run = simulate(EPOCH, {CHIEF: LEO}, dt, 1.0, 0.0, 0.0, np.random.default_rng(0), {CHIEF: [manoeuvre]})
+    controls = run.controls[CHIEF]
+    assert np.flatnonzero(~np.isnan(controls).all(axis=1)).tolist() == [k - 1]
+    assert controls[k - 1, 3] == dt
+    expected = Ephemeris.from_two_body_orbit(TwoBodyOrbit(LEO), EPOCH, run.t, [manoeuvre])
+    np.testing.assert_allclose(run.truth[CHIEF].eci_states, expected.eci_states, rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("t_manoeuvre", [0.1 * 3, 0.3])  # 0.30000000000000004 (= t[-1]) and 0.3, one ulp apart
+def test_a_manoeuvre_on_the_last_inexact_grid_time_is_in_the_last_step(t_manoeuvre):
+    run = simulate(
+        EPOCH,
+        {CHIEF: LEO},
+        0.1,
+        0.3,
+        0.0,
+        0.0,
+        np.random.default_rng(0),
+        {CHIEF: [Manoeuvre(t_manoeuvre, [1e-3, 0, 0])]},
+    )
+    assert len(run.t) == 4
+    assert np.flatnonzero(~np.isnan(run.controls[CHIEF]).all(axis=1)).tolist() == [2]

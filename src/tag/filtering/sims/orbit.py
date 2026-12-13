@@ -67,7 +67,7 @@ class OrbitModel:
     )
     _cache: tuple[NDArray, NDArray] | None = field(default=None, init=False, repr=False, compare=False)
 
-    def _burn(self, u: ArrayLike | None) -> NDArray | None:
+    def _manoeuvre_control(self, u: ArrayLike | None) -> NDArray | None:
         """Validated control ``[dv_x, dv_y, dv_z, tau]``, or None for no burn (``None`` or all NaN)."""
         if u is None:
             return None
@@ -84,18 +84,18 @@ class OrbitModel:
 
     def _propagate_with_stm(self, x: NDArray, u: ArrayLike | None) -> tuple[NDArray, NDArray]:
         x = np.ascontiguousarray(x, dtype=float)
-        burn = self._burn(u)
-        key = (x.tobytes(), self.dt, self.mu, None if burn is None else burn.tobytes())
+        control = self._manoeuvre_control(u)
+        key = (x.tobytes(), self.dt, self.mu, None if control is None else control.tobytes())
         if self._cache is None or key != self._cache_key:
-            if burn is None:
+            if control is None:
                 self._cache = TwoBodyOrbit(x, self.mu).propagate_with_stm(self.dt)
             else:
                 # Propagate to the burn, add dv, propagate the rest; dv is constant, so the
                 # Jacobian is the chained state transition matrix.
-                tau = float(burn[3])
+                tau = float(control[3])
                 x1, stm = TwoBodyOrbit(x, self.mu).propagate_with_stm(tau)
                 x1 = x1.copy()
-                x1[3:] += burn[:3]
+                x1[3:] += control[:3]
                 if tau < self.dt:
                     x1, stm2 = TwoBodyOrbit(x1, self.mu).propagate_with_stm(self.dt - tau)
                     stm = stm2 @ stm

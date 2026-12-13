@@ -25,16 +25,15 @@ from pathlib import Path
 
 import numpy as np
 
-from tag.filtering.sims.formation import simulate
-from tag.filtering.sims.orbit import OrbitRun, make_filter
+from tag.filtering.sims.formation import make_filter, simulate
 from tag.propagation import EARTH_MU, Manoeuvre, Satellite, keplerian_to_cartesian, ric_relative_position
-from tag.viz import scene_from_orbit_run
+from tag.viz import Scene
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)  # calendar epoch of the first grid time
 DT = 10.0  # s, grid step
 A = 6878.0  # km, semi-major axis (period ≈ 94.6 min)
 ORBITS = 1.5  # run length in periods
-BURN_AT = 1.0 / 3.0  # fraction of the run at which the chief burns
+MANOEUVRE_AT = 1.0 / 3.0  # fraction of the run at which the chief burns
 DV = 0.1e-3  # km/s (0.1 m/s) prograde
 ACCEL_STD = 1e-7  # km/s^2 (0.1 mm/s^2), unmodelled accelerations
 POS_STD = 0.2  # km (200 m) per axis
@@ -56,7 +55,7 @@ def main() -> None:
     chief, deputy = Satellite("chief"), Satellite("deputy")
     period = 2 * np.pi * np.sqrt(A**3 / EARTH_MU)
     t_max = ORBITS * period
-    t_burn = DT * round(BURN_AT * t_max / DT)  # on a grid time, so that row is post-burn
+    t_manoeuvre = DT * round(MANOEUVRE_AT * t_max / DT)  # on a grid time, so that row is post-burn
     run = simulate(
         EPOCH,
         {chief: CHIEF, deputy: DEPUTY},
@@ -65,28 +64,31 @@ def main() -> None:
         ACCEL_STD,
         POS_STD,
         rng,
-        manoeuvres={chief: [Manoeuvre(t_burn, [0.0, DV, 0.0], frame="ric")]},
+        manoeuvres={chief: [Manoeuvre(t_manoeuvre, [0.0, DV, 0.0], frame="ric")]},
         gnss_every=FIX_EVERY,
     )
     ts = run.t
     chief_states, virtual = run.truth[chief].eci_states, run.virtual_chief(chief).eci_states
 
-    # The deputy's fixes as an orbit sim run, for the orbit EKF and the scene adapter.
-    tracked = OrbitRun(t=ts, truth=run.truth[deputy].eci_states, measurements=run.measurements[deputy], model=run.model)
+    # The deputy's EKF starts from its first fix, so its estimate is NaN ("no estimate yet") at the first grid time.
     guess = DEPUTY[3:] + VEL_STD * rng.standard_normal(3)  # the filter knows the velocity only roughly
-    result = make_filter(tracked, velocity_guess=guess, velocity_std=VEL_STD).filter(tracked.measurements[1:])
+    result = make_filter(run, deputy, velocity_guess=guess, velocity_std=VEL_STD).filter(run.measurements[deputy][1:])
+    deputy_truth = run.truth[deputy].eci_states
+    estimate = np.vstack([np.full((1, 6), np.nan), result.x_post])
+    covariance = np.concatenate([np.full((1, 6, 6), np.nan), result.P_post])
 
-    scene = scene_from_orbit_run(tracked, result, EPOCH, name="deputy", show_covariance=True)
+    scene = Scene(EPOCH, ts)
+    scene.add("deputy", truth=deputy_truth, estimate=estimate, covariance=covariance, show_covariance=True)
     scene.add("chief", truth=chief_states)
     scene.add_virtual_chief("virtual chief", virtual)
 
-    err = 1e3 * np.linalg.norm(result.x_post[:, :3] - tracked.truth[1:, :3], axis=1)
+    err = 1e3 * np.linalg.norm(result.x_post[:, :3] - deputy_truth[1:, :3], axis=1)
     rss_sigma = 1e3 * np.sqrt(np.trace(result.P_post[:, :3, :3], axis1=1, axis2=2))
     late_rms = np.sqrt(np.mean(err[err.size // 2 :] ** 2))
     away = np.linalg.norm(ric_relative_position(virtual, chief_states[:, :3]), axis=1)
     print(f"epoch: {EPOCH:%Y-%m-%d %H:%M} UTC  steps: {ts.size}  arc: {ts[-1] / 60:.1f} min ({ORBITS} orbits)")
     print(
-        f"chief burn: {1e3 * DV:.1f} m/s in-track at t = {t_burn:.0f} s; "
+        f"chief burn: {1e3 * DV:.1f} m/s in-track at t = {t_manoeuvre:.0f} s; "
         f"{away[-1]:.2f} km from its virtual chief at the end"
     )
     print(

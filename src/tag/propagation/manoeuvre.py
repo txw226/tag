@@ -7,6 +7,7 @@ an ephemeris doesn't name its satellite.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -14,6 +15,7 @@ import numpy as np
 import numpy.typing as npt
 
 from tag.propagation._types import F64
+from tag.propagation.ric import vector_from_ric
 
 # The axes a manoeuvre's Δv is given in: ECI, or the satellite's own RIC axes from its pre-burn state.
 type ManoeuvreFrame = Literal["eci", "ric"]
@@ -51,3 +53,25 @@ class Manoeuvre:
         object.__setattr__(self, "t", time)
         object.__setattr__(self, "dv", vector)
         object.__setattr__(self, "frame", frame)
+
+    def dv_eci(self, pre_state: npt.ArrayLike) -> F64:
+        """The Δv in ECI: ``dv`` itself for an ``"eci"`` manoeuvre, or rotated from the RIC axes of the satellite's
+        pre-burn ECI state ``pre_state`` (6,) for a ``"ric"`` one."""
+        if self.frame == "ric":
+            return vector_from_ric(pre_state, self.dv)
+        return self.dv.copy()
+
+
+def check_manoeuvre_times(manoeuvres: Sequence[Manoeuvre], of: str = "") -> None:
+    """Raise ``ValueError`` unless the manoeuvre times are all ≥ 0 and strictly increasing.
+
+    ``of`` names whose manoeuvres they are in the message, for example ``"of Satellite(name='chief')"``.
+    """
+    owner = f" {of}" if of else ""
+    for index, manoeuvre in enumerate(manoeuvres):
+        if manoeuvre.t < 0.0:
+            raise ValueError(f"manoeuvre {index}{owner} time must be >= 0, got {manoeuvre.t}")
+        if index and manoeuvre.t <= manoeuvres[index - 1].t:
+            raise ValueError(
+                f"manoeuvre times{owner} must be strictly increasing, fails at index {index} (t = {manoeuvre.t})"
+            )

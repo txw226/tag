@@ -1,9 +1,18 @@
+from datetime import UTC, datetime
+
 import numpy as np
 import pytest
 
 from tag.filtering.kalman import numerical_jacobian
 from tag.filtering.sims.orbit import is_elliptic, make_filter, make_model, simulate
-from tag.propagation import EARTH_MU, HyperbolicOrbitError, TwoBodyOrbit, keplerian_to_cartesian
+from tag.propagation import (
+    EARTH_MU,
+    Ephemeris,
+    HyperbolicOrbitError,
+    Manoeuvre,
+    TwoBodyOrbit,
+    keplerian_to_cartesian,
+)
 
 DT = 10.0  # s
 ACCEL_STD = 1e-6  # km/s^2 (1 mm/s^2)
@@ -201,7 +210,7 @@ DV = np.array([2e-3, -1e-3, 5e-4])  # km/s
 
 
 @pytest.mark.parametrize("tau", [0.3 * DT, DT])
-def test_burn_transition_restarts_two_body_from_the_post_burn_state(tau):
+def test_manoeuvre_transition_restarts_two_body_from_the_post_manoeuvre_state(tau):
     m = make_model(DT, ACCEL_STD, POS_STD)
     pre = TwoBodyOrbit(LEO).propagate(tau)
     post = pre + np.concatenate([np.zeros(3), DV])
@@ -209,8 +218,20 @@ def test_burn_transition_restarts_two_body_from_the_post_burn_state(tau):
     np.testing.assert_allclose(m.f(LEO, np.append(DV, tau)), expected, rtol=1e-14)
 
 
+@pytest.mark.parametrize("frame", ["eci", "ric"])
 @pytest.mark.parametrize("tau", [0.3 * DT, DT])
-def test_burn_jacobian_matches_a_central_difference_of_the_transition(tau):
+def test_manoeuvre_transition_matches_the_manoeuvre_aware_ephemeris_over_one_step(tau, frame):
+    m = make_model(DT, ACCEL_STD, POS_STD)
+    manoeuvre = Manoeuvre(tau, DV, frame=frame)
+    ephemeris = Ephemeris.from_two_body_orbit(
+        TwoBodyOrbit(LEO), datetime(2026, 12, 11, 12, 0, tzinfo=UTC), [0.0, DT], [manoeuvre]
+    )
+    u = np.append(manoeuvre.dv_eci(TwoBodyOrbit(LEO).propagate(tau)), tau)
+    np.testing.assert_allclose(m.f(LEO, u), ephemeris.eci_states[1], rtol=1e-14)
+
+
+@pytest.mark.parametrize("tau", [0.3 * DT, DT])
+def test_manoeuvre_jacobian_matches_a_central_difference_of_the_transition(tau):
     m = make_model(DT, ACCEL_STD, POS_STD)
     u = np.append(DV, tau)
     F, F_num = m.F_jac(LEO, u), numerical_jacobian(lambda x: m.f(x, u), LEO)
@@ -218,7 +239,7 @@ def test_burn_jacobian_matches_a_central_difference_of_the_transition(tau):
 
 
 @pytest.mark.parametrize("u", [None, np.full(4, np.nan)])
-def test_no_burn_control_is_bit_identical_to_no_control(u):
+def test_no_manoeuvre_control_is_bit_identical_to_no_control(u):
     m = make_model(DT, ACCEL_STD, POS_STD)
     x, stm = TwoBodyOrbit(LEO, EARTH_MU).propagate_with_stm(DT)
     np.testing.assert_array_equal(m.f(LEO, u), x)
@@ -258,15 +279,15 @@ def test_transition_and_jacobian_share_one_propagation_keyed_on_the_control(monk
     monkeypatch.setattr(orbit_module, "TwoBodyOrbit", counting_orbit)
     m = make_model(DT, ACCEL_STD, POS_STD)
     u = np.append(DV, 0.5 * DT)
-    x_burn = m.f(LEO, u)
+    x_manoeuvre = m.f(LEO, u)
     per_propagation = len(constructed)  # two orbits: before and after the burn
     m.F_jac(LEO, u)
     assert len(constructed) == per_propagation
     # A different control, or none, is a new propagation with a different result.
     u2 = np.append(DV, 0.25 * DT)
-    assert not np.array_equal(m.f(LEO, u2), x_burn)
+    assert not np.array_equal(m.f(LEO, u2), x_manoeuvre)
     assert len(constructed) == 2 * per_propagation
     m.F_jac(LEO, u2)
     assert len(constructed) == 2 * per_propagation
-    assert not np.array_equal(m.f(LEO), x_burn)
+    assert not np.array_equal(m.f(LEO), x_manoeuvre)
     assert len(constructed) == 2 * per_propagation + 1

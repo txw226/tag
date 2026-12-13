@@ -38,7 +38,7 @@ VEL_STD = 0.01  # km/s (10 m/s), initial velocity uncertainty
 LEO = keplerian_to_cartesian([6878.0, 0.01, np.radians(51.6), 0.3, 1.0, 0.5])
 SAT = Satellite("sat")
 # Mostly prograde, ~1.1 m/s, 5 s into the step 900 s -> 910 s.
-BURN = Manoeuvre(905.0, [2e-4, 1e-3, -5e-4], frame="ric")
+MANOEUVRE = Manoeuvre(905.0, [2e-4, 1e-3, -5e-4], frame="ric")
 
 COLORS = {"known": "#2563eb", "unmodelled": "#dc2626", "R": "#2563eb", "I": "#dc2626", "C": "#16a34a", "ink": "#1f2937"}
 
@@ -52,7 +52,7 @@ def main() -> None:
     rng = np.random.default_rng(args.seed)
     x0_true = LEO.copy()
     x0_true[3:] += VEL_STD * rng.standard_normal(3)  # the filter knows the velocity only roughly
-    run = simulate(EPOCH, {SAT: x0_true}, DT, T_MAX, ACCEL_STD, POS_STD, rng, manoeuvres={SAT: [BURN]})
+    run = simulate(EPOCH, {SAT: x0_true}, DT, T_MAX, ACCEL_STD, POS_STD, rng, manoeuvres={SAT: [MANOEUVRE]})
 
     zs, controls = run.measurements[SAT][1:], run.controls[SAT]
     results: dict[str, FilterResult] = {
@@ -62,25 +62,27 @@ def main() -> None:
 
     t, truth = run.t[1:], run.truth[SAT].eci_states[1:]
     when = np.datetime64(EPOCH.replace(tzinfo=None), "ms") + np.round(1e3 * t).astype("timedelta64[ms]")
-    burn_step = int(np.flatnonzero(~np.isnan(controls[:, 0]))[0])  # filter step holding the burn
-    burn_when = np.datetime64(EPOCH.replace(tzinfo=None), "ms") + np.timedelta64(round(1e3 * BURN.t), "ms")
+    manoeuvre_step = int(np.flatnonzero(~np.isnan(controls[:, 0]))[0])  # filter step holding the burn
+    manoeuvre_when = np.datetime64(EPOCH.replace(tzinfo=None), "ms") + np.timedelta64(round(1e3 * MANOEUVRE.t), "ms")
     H = run.model.gnss.H_jac(truth[0])
     lo6, hi6 = chi2_bounds(6, prob=0.95)
     lo3, hi3 = chi2_bounds(3, prob=0.95)
 
-    dv = controls[burn_step, :3]
+    dv = controls[manoeuvre_step, :3]
     print(f"epoch: {EPOCH:%Y-%m-%d %H:%M} UTC  steps: {len(run.t)}  arc: {run.t[-1] / 60:.0f} min")
-    print(f"burn: {1e3 * np.linalg.norm(dv):.2f} m/s at t = {BURN.t:.0f} s (step {burn_step}, tau = {BURN.t % DT:g} s)")
+    print(
+        f"burn: {1e3 * np.linalg.norm(dv):.2f} m/s at t = {MANOEUVRE.t:.0f} s (step {manoeuvre_step}, tau = {MANOEUVRE.t % DT:g} s)"
+    )
     stats = {}
     for name, res in results.items():
         e_nees = nees(truth, res.x_post, res.P_post)
         e_nis = nis(zs, res.x_prior, res.P_prior, H, run.model.gnss.R)
-        err_after = res.x_post[burn_step:] - truth[burn_step:]
+        err_after = res.x_post[manoeuvre_step:] - truth[manoeuvre_step:]
         stats[name] = (e_nees, e_nis)
         print(
             f"{name:>10}: after the burn, position RMSE {1e3 * rmse(err_after[:, :3]):7.1f} m, "
-            f"velocity RMSE {1e3 * rmse(err_after[:, 3:]):6.3f} m/s, mean NEES {e_nees[burn_step:].mean():8.1f} "
-            f"(≈ 6), mean NIS {np.nanmean(e_nis[burn_step:]):7.1f} (≈ 3)"
+            f"velocity RMSE {1e3 * rmse(err_after[:, 3:]):6.3f} m/s, mean NEES {e_nees[manoeuvre_step:].mean():8.1f} "
+            f"(≈ 6), mean NIS {np.nanmean(e_nis[manoeuvre_step:]):7.1f} (≈ 3)"
         )
 
     fig = make_subplots(
@@ -137,12 +139,12 @@ def main() -> None:
         fig.update_yaxes(type="log", title_text=("NEES", "NIS")[index], row=row, col=1)
 
     for row, col in ((1, 1), (1, 2), (2, 1), (3, 1)):
-        fig.add_vline(x=burn_when, line={"color": COLORS["ink"], "width": 1, "dash": "dashdot"}, row=row, col=col)
+        fig.add_vline(x=manoeuvre_when, line={"color": COLORS["ink"], "width": 1, "dash": "dashdot"}, row=row, col=col)
         fig.update_xaxes(title_text="time (UTC)", row=row, col=col)
     fig.update_yaxes(title_text="error (m)", row=1, col=1)
     fig.update_layout(
         title=f"Manoeuvre known vs unmodelled: LEO from {EPOCH:%Y-%m-%d %H:%M} UTC, "
-        f"{1e3 * np.linalg.norm(dv):.1f} m/s burn at {burn_when.astype(datetime):%H:%M:%S} UTC (dash-dot line)",
+        f"{1e3 * np.linalg.norm(dv):.1f} m/s burn at {manoeuvre_when.astype(datetime):%H:%M:%S} UTC (dash-dot line)",
         template="plotly_white",
         height=1100,
     )

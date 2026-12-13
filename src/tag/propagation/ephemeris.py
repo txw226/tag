@@ -15,8 +15,7 @@ import numpy.typing as npt
 
 from tag.propagation._propagation import TwoBodyOrbit
 from tag.propagation.epoch import calendar_epoch_utc
-from tag.propagation.manoeuvre import Manoeuvre
-from tag.propagation.ric import vector_from_ric
+from tag.propagation.manoeuvre import Manoeuvre, check_manoeuvre_times
 
 
 @dataclass(frozen=True)
@@ -101,29 +100,19 @@ class Ephemeris:
         ``orbit.propagate_many(ts)`` bit for bit.
         """
         times = np.asarray(ts, dtype=np.float64)
-        _check_burn_times(manoeuvres)
+        check_manoeuvre_times(manoeuvres)
         states = orbit.propagate_many(times)
         t_start = 0.0
-        for burn in manoeuvres:
-            pre = orbit.propagate(burn.t - t_start)
+        for manoeuvre in manoeuvres:
+            pre = orbit.propagate(manoeuvre.t - t_start)
             post = pre.copy()
-            post[3:] += vector_from_ric(pre, burn.dv) if burn.frame == "ric" else burn.dv
-            orbit, t_start = TwoBodyOrbit(post, orbit.mu), burn.t
+            post[3:] += manoeuvre.dv_eci(pre)
+            orbit, t_start = TwoBodyOrbit(post, orbit.mu), manoeuvre.t
             after = times > t_start
             if after.any():
                 states[after] = orbit.propagate_many(times[after] - t_start)
             states[times == t_start] = post  # exactly the post-burn state, not a round trip through the orbit
         return cls(epoch, times, states)
-
-
-def _check_burn_times(manoeuvres: Sequence[Manoeuvre]) -> None:
-    previous = None
-    for index, burn in enumerate(manoeuvres):
-        if burn.t < 0.0:
-            raise ValueError(f"manoeuvre {index} time must be >= 0, got {burn.t}")
-        if previous is not None and burn.t <= previous:
-            raise ValueError(f"manoeuvre times must be strictly increasing, fails at index {index} (t = {burn.t})")
-        previous = burn.t
 
 
 def _read_only_copy(array: npt.ArrayLike) -> npt.NDArray[np.float64]:

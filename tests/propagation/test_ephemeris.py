@@ -169,15 +169,15 @@ def test_ephemeris_rejects_a_non_finite_covariance_where_the_state_is_finite() -
 
 
 def test_manoeuvre_holds_its_time_dv_and_frame() -> None:
-    burn = Manoeuvre(t=120, dv=[0.001, 0, 0], frame="ric")
-    assert burn.t == 120.0
-    np.testing.assert_array_equal(burn.dv, [0.001, 0.0, 0.0])
-    assert burn.dv.dtype == np.float64
-    assert not burn.dv.flags.writeable
-    assert burn.frame == "ric"
+    manoeuvre = Manoeuvre(t=120, dv=[0.001, 0, 0], frame="ric")
+    assert manoeuvre.t == 120.0
+    np.testing.assert_array_equal(manoeuvre.dv, [0.001, 0.0, 0.0])
+    assert manoeuvre.dv.dtype == np.float64
+    assert not manoeuvre.dv.flags.writeable
+    assert manoeuvre.frame == "ric"
     assert Manoeuvre(0.0, [0.0, 0.0, 0.0]).frame == "eci"  # the default
     with pytest.raises(dataclasses.FrozenInstanceError):
-        burn.t = 0.0  # type: ignore[misc]
+        manoeuvre.t = 0.0  # type: ignore[misc]
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
@@ -203,6 +203,15 @@ def test_manoeuvre_rejects_an_unknown_frame() -> None:
         Manoeuvre(0.0, [0.0, 0.0, 0.001], frame="lvlh")  # type: ignore[arg-type]
 
 
+def test_manoeuvre_dv_eci_is_dv_for_eci_and_along_the_pre_state_ric_axes_for_ric() -> None:
+    dv = np.array([0.001, -0.002, 0.003])
+    np.testing.assert_array_equal(Manoeuvre(0.0, dv).dv_eci(LEO), dv)
+    radial, cross = LEO[:3] / np.linalg.norm(LEO[:3]), np.cross(LEO[:3], LEO[3:])
+    cross /= np.linalg.norm(cross)
+    np.testing.assert_allclose(Manoeuvre(0.0, [0.002, 0.0, 0.0], frame="ric").dv_eci(LEO), 0.002 * radial, atol=1e-18)
+    np.testing.assert_allclose(Manoeuvre(0.0, [0.0, 0.0, 0.002], frame="ric").dv_eci(LEO), 0.002 * cross, atol=1e-18)
+
+
 def test_ephemeris_with_no_manoeuvres_equals_propagate_many_bit_for_bit() -> None:
     orbit = TwoBodyOrbit(LEO)
     ts = np.linspace(0.0, 86400.0, 97)
@@ -210,7 +219,7 @@ def test_ephemeris_with_no_manoeuvres_equals_propagate_many_bit_for_bit() -> Non
     np.testing.assert_array_equal(eph.eci_states, orbit.propagate_many(ts))
 
 
-def test_a_burn_on_a_grid_time_gives_the_post_burn_state_in_that_row() -> None:
+def test_a_manoeuvre_on_a_grid_time_gives_the_post_manoeuvre_state_in_that_row() -> None:
     orbit = TwoBodyOrbit(LEO)
     ts = np.arange(0.0, 3001.0, 60.0)
     dv = np.array([0.002, -0.001, 0.0005])
@@ -222,41 +231,43 @@ def test_a_burn_on_a_grid_time_gives_the_post_burn_state_in_that_row() -> None:
     np.testing.assert_array_equal(eph.eci_states[:k], orbit.propagate_many(ts[:k]))  # untouched before it
 
 
-def test_a_burn_between_grid_points_equals_restarting_the_orbit_from_the_post_burn_state() -> None:
+def test_a_manoeuvre_between_grid_points_equals_restarting_the_orbit_from_the_post_manoeuvre_state() -> None:
     orbit = TwoBodyOrbit(LEO)
     ts = np.arange(0.0, 6001.0, 60.0)
-    t_burn, dv = 1234.5, np.array([0.0, 0.003, -0.002])
-    eph = Ephemeris.from_two_body_orbit(orbit, EPOCH, ts, manoeuvres=[Manoeuvre(t_burn, dv)])
-    after = TwoBodyOrbit(orbit.propagate(t_burn) + np.concatenate([np.zeros(3), dv]))
-    later = ts > t_burn
+    t_manoeuvre, dv = 1234.5, np.array([0.0, 0.003, -0.002])
+    eph = Ephemeris.from_two_body_orbit(orbit, EPOCH, ts, manoeuvres=[Manoeuvre(t_manoeuvre, dv)])
+    after = TwoBodyOrbit(orbit.propagate(t_manoeuvre) + np.concatenate([np.zeros(3), dv]))
+    later = ts > t_manoeuvre
     np.testing.assert_array_equal(eph.eci_states[~later], orbit.propagate_many(ts[~later]))
-    np.testing.assert_allclose(eph.eci_states[later], after.propagate_many(ts[later] - t_burn), rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(
+        eph.eci_states[later], after.propagate_many(ts[later] - t_manoeuvre), rtol=1e-12, atol=0.0
+    )
 
 
-def test_a_ric_dv_equals_the_eci_dv_rotated_through_the_pre_burn_state() -> None:
+def test_a_ric_dv_equals_the_eci_dv_rotated_through_the_pre_manoeuvre_state() -> None:
     orbit = TwoBodyOrbit(LEO)
     ts = np.arange(0.0, 4001.0, 100.0)
-    t_burn, dv_ric = 1550.0, np.array([0.001, 0.004, -0.002])
-    ric = Ephemeris.from_two_body_orbit(orbit, EPOCH, ts, manoeuvres=[Manoeuvre(t_burn, dv_ric, frame="ric")])
-    dv_eci = vector_from_ric(orbit.propagate(t_burn), dv_ric)
-    eci = Ephemeris.from_two_body_orbit(orbit, EPOCH, ts, manoeuvres=[Manoeuvre(t_burn, dv_eci)])
+    t_manoeuvre, dv_ric = 1550.0, np.array([0.001, 0.004, -0.002])
+    ric = Ephemeris.from_two_body_orbit(orbit, EPOCH, ts, manoeuvres=[Manoeuvre(t_manoeuvre, dv_ric, frame="ric")])
+    dv_eci = vector_from_ric(orbit.propagate(t_manoeuvre), dv_ric)
+    eci = Ephemeris.from_two_body_orbit(orbit, EPOCH, ts, manoeuvres=[Manoeuvre(t_manoeuvre, dv_eci)])
     np.testing.assert_array_equal(ric.eci_states, eci.eci_states)
     # Not vacuous: the RIC axes at the burn aren't the ECI axes.
     assert not np.allclose(dv_eci, dv_ric)
 
 
-def test_the_same_burn_on_two_grids_gives_the_same_state_at_a_shared_later_time() -> None:
+def test_the_same_manoeuvre_on_two_grids_gives_the_same_state_at_a_shared_later_time() -> None:
     orbit = TwoBodyOrbit(LEO)
-    burn = Manoeuvre(1000.0 + np.pi, [0.002, 0.003, -0.001], frame="ric")
-    coarse = Ephemeris.from_two_body_orbit(orbit, EPOCH, np.arange(0.0, 7201.0, 600.0), manoeuvres=[burn])
-    fine = Ephemeris.from_two_body_orbit(orbit, EPOCH, np.arange(0.0, 7201.0, 7.0), manoeuvres=[burn])
+    manoeuvre = Manoeuvre(1000.0 + np.pi, [0.002, 0.003, -0.001], frame="ric")
+    coarse = Ephemeris.from_two_body_orbit(orbit, EPOCH, np.arange(0.0, 7201.0, 600.0), manoeuvres=[manoeuvre])
+    fine = Ephemeris.from_two_body_orbit(orbit, EPOCH, np.arange(0.0, 7201.0, 7.0), manoeuvres=[manoeuvre])
     t_shared = 4200.0  # on both grids
     a = coarse.eci_states[np.flatnonzero(coarse.ts == t_shared)[0]]
     b = fine.eci_states[np.flatnonzero(fine.ts == t_shared)[0]]
     np.testing.assert_allclose(a, b, rtol=1e-9, atol=0.0)
 
 
-def test_several_burns_are_applied_in_order() -> None:
+def test_several_manoeuvres_are_applied_in_order() -> None:
     orbit = TwoBodyOrbit(LEO)
     ts = np.arange(0.0, 6001.0, 60.0)
     first, second = Manoeuvre(900.5, [0.002, 0.0, 0.0], "ric"), Manoeuvre(3000.0, [0.0, 0.0, 0.003])
@@ -279,7 +290,7 @@ def test_several_burns_are_applied_in_order() -> None:
         ([100.0, 100.0], "strictly increasing"),
     ],
 )
-def test_ephemeris_rejects_burns_before_zero_out_of_order_or_tied(times: list[float], message: str) -> None:
-    burns = [Manoeuvre(t, [0.0, 0.0, 0.001]) for t in times]
+def test_ephemeris_rejects_manoeuvres_before_zero_out_of_order_or_tied(times: list[float], message: str) -> None:
+    manoeuvres = [Manoeuvre(t, [0.0, 0.0, 0.001]) for t in times]
     with pytest.raises(ValueError, match=message):
-        Ephemeris.from_two_body_orbit(TwoBodyOrbit(LEO), EPOCH, np.arange(0.0, 601.0, 60.0), manoeuvres=burns)
+        Ephemeris.from_two_body_orbit(TwoBodyOrbit(LEO), EPOCH, np.arange(0.0, 601.0, 60.0), manoeuvres=manoeuvres)

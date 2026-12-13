@@ -35,7 +35,7 @@ from tag.propagation._propagation import (
 )
 from tag.propagation.ephemeris import Ephemeris, Satellite
 from tag.propagation.geometry import inter_satellite_range, sun_angle
-from tag.propagation.manoeuvre import Manoeuvre, ManoeuvreFrame
+from tag.propagation.manoeuvre import Manoeuvre, ManoeuvreFrame, check_manoeuvre_times
 from tag.propagation.ric import (
     covariance_to_ric,
     eci_to_ric,
@@ -75,6 +75,7 @@ __all__ = [
     "TwoBodyOrbit",
     "cartesian_to_equinoctial",
     "cartesian_to_keplerian",
+    "check_manoeuvre_times",
     "covariance_to_ric",
     "eccentric_anomaly",
     "eci_to_ric",
