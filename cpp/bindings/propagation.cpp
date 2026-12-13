@@ -81,24 +81,14 @@ void require_elliptic(const tp::State &rv, double mu) {
 #define ANOMALY "typing.Literal['mean', 'true', 'eccentric']"
 #define BRANCH "typing.Literal['short_period', 'long_period']"
 
-// A float64 numpy array of shape (6,) owning a copy of the values.
-using Vector6 = nb::ndarray<nb::numpy, double, nb::shape<6>>;
-
-Vector6 to_numpy(const tp::State &rv) {
-  auto *data = new double[6];
-  std::copy(rv.begin(), rv.end(), data);
+// A float64 numpy array of the given shape owning a copy of the (row-major) values.
+template <nb::ssize_t... Shape, std::size_t N>
+nb::ndarray<nb::numpy, double, nb::shape<Shape...>> to_numpy(const std::array<double, N> &values) {
+  static_assert((static_cast<std::size_t>(Shape) * ... * 1) == N);
+  auto *data = new double[N];
+  std::copy(values.begin(), values.end(), data);
   nb::capsule owner(data, [](void *p) noexcept { delete[] static_cast<double *>(p); });
-  return Vector6(data, {6}, owner);
-}
-
-// A float64 numpy array of shape (6, 6) owning a copy of the row-major values.
-using Matrix66 = nb::ndarray<nb::numpy, double, nb::shape<6, 6>>;
-
-Matrix66 to_numpy(const tp::Matrix6 &m) {
-  auto *data = new double[36];
-  std::copy(m.begin(), m.end(), data);
-  nb::capsule owner(data, [](void *p) noexcept { delete[] static_cast<double *>(p); });
-  return Matrix66(data, {6, 6}, owner);
+  return {data, {static_cast<std::size_t>(Shape)...}, owner};
 }
 
 void require_finite_time(double dt) {
@@ -258,16 +248,6 @@ double inclination_deg(const tp::Elements &eq) {
   return 2.0 * std::atan(std::hypot(eq[tp::eq::p], eq[tp::eq::q])) * 180.0 / std::numbers::pi;
 }
 
-// A float64 numpy array of shape (3,) owning a copy of the values.
-using Vector3 = nb::ndarray<nb::numpy, double, nb::shape<3>>;
-
-Vector3 to_numpy(const tp::Vec3 &v) {
-  auto *data = new double[3];
-  std::copy(v.begin(), v.end(), data);
-  nb::capsule owner(data, [](void *p) noexcept { delete[] static_cast<double *>(p); });
-  return Vector3(data, {3}, owner);
-}
-
 void require_finite_nonzero(const tp::Vec3 &v, const char *name) {
   for (const double x : v) {
     if (!std::isfinite(x)) {
@@ -329,7 +309,7 @@ nb::tuple checked_lambert(const tp::Vec3 &r1, const tp::Vec3 &r2, double tof, co
     throw LambertError(std::format("Lambert solve did not converge: |dx| > {} after {} iterations",
                                    tp::lambert_x_tolerance, arc.iterations));
   }
-  return nb::make_tuple(to_numpy(arc.v1), to_numpy(arc.v2));
+  return nb::make_tuple(to_numpy<3>(arc.v1), to_numpy<3>(arc.v2));
 }
 
 constexpr const char *critical_inclination_note =
@@ -365,7 +345,7 @@ NB_MODULE(_propagation, m) {
       [](const tp::State &rv, double mu, const std::string &anomaly) {
         const tp::Anomaly kind = parse_anomaly(anomaly);
         require_elliptic(rv, mu);
-        return to_numpy(tp::cartesian_to_keplerian(rv, mu, kind));
+        return to_numpy<6>(tp::cartesian_to_keplerian(rv, mu, kind));
       },
       "rv"_a, "mu"_a = tp::earth_mu, "anomaly"_a = "mean",
       nb::sig("def cartesian_to_keplerian(rv: " ARRAY_LIKE ", mu: float = EARTH_MU, anomaly: " ANOMALY
@@ -388,7 +368,7 @@ NB_MODULE(_propagation, m) {
         require_positive_mu(mu);
         require_finite(kep, "elements");
         require_elliptic_shape(kep[tp::kep::a], kep[tp::kep::e]);
-        return to_numpy(tp::keplerian_to_cartesian(kep, mu, kind));
+        return to_numpy<6>(tp::keplerian_to_cartesian(kep, mu, kind));
       },
       "elements"_a, "mu"_a = tp::earth_mu, "anomaly"_a = "mean",
       nb::sig("def keplerian_to_cartesian(elements: " ARRAY_LIKE ", mu: float = EARTH_MU, anomaly: " ANOMALY
@@ -399,8 +379,9 @@ NB_MODULE(_propagation, m) {
       "invalid input.");
 
   m.def(
-      "cartesian_to_equinoctial", [](const tp::State &rv, double mu) { return to_numpy(checked_equinoctial(rv, mu)); },
-      "rv"_a, "mu"_a = tp::earth_mu,
+      "cartesian_to_equinoctial",
+      [](const tp::State &rv, double mu) { return to_numpy<6>(checked_equinoctial(rv, mu)); }, "rv"_a,
+      "mu"_a = tp::earth_mu,
       nb::sig("def cartesian_to_equinoctial(rv: " ARRAY_LIKE ", mu: float = EARTH_MU) -> " FLOAT_ARRAY),
       "Convert a Cartesian state [r, v] to equinoctial elements [a, h, k, p, q, lambda].\n\n"
       "Direct set: h = e sin(argp + raan), k = e cos(argp + raan), p = tan(i/2) sin(raan),\n"
@@ -415,7 +396,7 @@ NB_MODULE(_propagation, m) {
         require_positive_mu(mu);
         require_finite(eq, "elements");
         require_elliptic_shape(eq[tp::eq::a], std::hypot(eq[tp::eq::h], eq[tp::eq::k]));
-        return to_numpy(tp::equinoctial_to_cartesian(eq, mu));
+        return to_numpy<6>(tp::equinoctial_to_cartesian(eq, mu));
       },
       "elements"_a, "mu"_a = tp::earth_mu,
       nb::sig("def equinoctial_to_cartesian(elements: " ARRAY_LIKE ", mu: float = EARTH_MU) -> " FLOAT_ARRAY),
@@ -436,7 +417,7 @@ NB_MODULE(_propagation, m) {
                                     .c_str());
         }
         require_elliptic_shape(result.mean[tp::eq::a], std::hypot(result.mean[tp::eq::h], result.mean[tp::eq::k]));
-        return to_numpy(result.mean);
+        return to_numpy<6>(result.mean);
       },
       "rv"_a, "mu"_a = tp::earth_mu, "re"_a = tp::earth_re, "j2"_a = tp::earth_j2,
       nb::sig("def osculating_to_mean(rv: " ARRAY_LIKE ", mu: float = EARTH_MU, re: float = EARTH_RE, j2: float = "
@@ -469,7 +450,7 @@ NB_MODULE(_propagation, m) {
           }
         }
         require_elliptic_shape(osculating[tp::eq::a], std::hypot(osculating[tp::eq::h], osculating[tp::eq::k]));
-        return to_numpy(tp::equinoctial_to_cartesian(osculating, mu));
+        return to_numpy<6>(tp::equinoctial_to_cartesian(osculating, mu));
       },
       "elements"_a, "mu"_a = tp::earth_mu, "re"_a = tp::earth_re, "j2"_a = tp::earth_j2,
       nb::sig("def mean_to_osculating(elements: " ARRAY_LIKE ", mu: float = EARTH_MU, re: float = EARTH_RE, j2: "
@@ -584,7 +565,7 @@ NB_MODULE(_propagation, m) {
         const double e = orbit.eccentricity();
         const double relative_step =
             std::cbrt(std::numeric_limits<double>::epsilon()) * std::pow((1.0 - e) / (1.0 + e), 1.5) / (1.0 + phase);
-        return to_numpy(tp::central_difference_stm(
+        return to_numpy<6, 6>(tp::central_difference_stm(
             rv, [&](const tp::State &x) { return tp::TwoBodyOrbit(x, mu).propagate(dt); }, relative_step));
       },
       "rv"_a, "dt"_a, "mu"_a = tp::earth_mu,
@@ -614,7 +595,7 @@ NB_MODULE(_propagation, m) {
           "propagate",
           [](const tp::TwoBodyOrbit &orbit, double dt) {
             require_finite_time(dt);
-            return to_numpy(orbit.propagate(dt));
+            return to_numpy<6>(orbit.propagate(dt));
           },
           nb::sig("def propagate(self, dt: float) -> " FLOAT_ARRAY), "dt"_a,
           "The Cartesian state ``dt`` seconds (any sign) after the epoch, as a float64 array of shape (6,).\n\n"
@@ -641,7 +622,7 @@ NB_MODULE(_propagation, m) {
           [](const tp::TwoBodyOrbit &orbit, double dt) {
             require_finite_time(dt);
             const tp::StateWithStm x = orbit.propagate_with_stm(dt);
-            return nb::make_tuple(to_numpy(x.rv), to_numpy(x.stm));
+            return nb::make_tuple(to_numpy<6>(x.rv), to_numpy<6, 6>(x.stm));
           },
           nb::sig("def propagate_with_stm(self, dt: float) -> tuple[" FLOAT_ARRAY ", " FLOAT_ARRAY "]"), "dt"_a,
           "The state ``dt`` seconds after the epoch, shape (6,), and the state transition matrix\n"

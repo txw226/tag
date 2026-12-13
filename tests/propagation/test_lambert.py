@@ -301,7 +301,7 @@ def test_collinear_points_the_same_way_give_a_radial_arc() -> None:
         np.testing.assert_allclose(np.cross(r1, v), 0.0, atol=1e-12 * 7000.0 * np.linalg.norm(v))
 
 
-def test_one_period_proximity_transfer() -> None:
+def test_one_period_proximity_arc() -> None:
     # 100 m behind along-track after one circular period: a 359.999 deg arc, slightly faster than circular.
     r1 = np.array([7000.0, 0.0, 0.0])
     r2 = in_tilted_plane(7000.0, -np.degrees(0.1 / 7000.0))

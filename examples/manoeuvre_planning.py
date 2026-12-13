@@ -54,16 +54,15 @@ DEPUTY = np.array([6777.0, -20.0, 5.0, 0.02, 6.9, 3.6])  # a few tens of km away
 TARGET = np.array([0.5, -2.0, 0.1])  # RIC position about the chief, km
 CLOSING_SPEED = 0.002  # km/s (2 m/s), well below the coasting arrival's ~18 m/s
 NAMES = ("intercept", "rendezvous", "closing-speed intercept")
+SATELLITES = {name: Satellite(name) for name in ("chief", *NAMES)}  # the chief and one deputy copy per plan
 
 
 def fly(seed: int, plans: dict[str, ManoeuvrePlan] | None) -> FormationRun:
     """The formation sim of the chief and one deputy copy per plan, each flying its plan's manoeuvres if given."""
-    chief = Satellite("chief")
-    deputies = {name: Satellite(name) for name in NAMES}
-    manoeuvres = {} if plans is None else {deputies[n]: p.shifted(COAST).manoeuvres for n, p in plans.items()}
+    manoeuvres = {} if plans is None else {SATELLITES[n]: p.shifted(COAST).manoeuvres for n, p in plans.items()}
     return simulate(
         EPOCH,
-        {chief: CHIEF, **dict.fromkeys(deputies.values(), DEPUTY)},
+        {SATELLITES["chief"]: CHIEF, **{SATELLITES[name]: DEPUTY for name in NAMES}},
         DT,
         COAST + TOF + AFTER,
         ACCEL_STD,
@@ -83,18 +82,16 @@ def main() -> None:
     # seed's generator, so a run without the manoeuvres has the same truth up to the departure.
     coasting = fly(args.seed, None)
     k0 = round(COAST / DT)
-    by_name = {sat.name: sat for sat in coasting.satellites}
-    chief_now = coasting.truth[by_name["chief"]].eci_states[k0]
-    deputy_now = coasting.truth[by_name[NAMES[0]]].eci_states[k0]
+    chief_now = coasting.truth[SATELLITES["chief"]].eci_states[k0]
+    deputy_now = coasting.truth[SATELLITES[NAMES[0]]].eci_states[k0]
     plans = {
         "intercept": plan_intercept(deputy_now, chief_now, TOF, TARGET),
         "rendezvous": plan_rendezvous(deputy_now, chief_now, TOF, [*TARGET, 0.0, 0.0, 0.0]),
         "closing-speed intercept": plan_closing_speed_intercept(deputy_now, chief_now, TOF, TARGET, CLOSING_SPEED),
     }
     run = fly(args.seed, plans)
-    sats = {sat.name: sat for sat in run.satellites}
     k1 = round((COAST + TOF) / DT)
-    chief_states = run.truth[sats["chief"]].eci_states
+    chief_states = run.truth[SATELLITES["chief"]].eci_states
 
     departure = EPOCH + timedelta(seconds=COAST)
     arrival = departure + timedelta(seconds=TOF)
@@ -109,7 +106,7 @@ def main() -> None:
         dvs = [1e3 * float(np.linalg.norm(m.dv)) for m in plan.manoeuvres] + [0.0]
         flown = Ephemeris.from_two_body_orbit(TwoBodyOrbit(deputy_now), EPOCH, np.array([0.0, TOF]), plan.manoeuvres)
         planned = eci_to_ric(chief_two_body, flown.eci_states[-1])  # the row at tof is post-arrival-manoeuvre
-        simulated = eci_to_ric(chief_states[k1], run.truth[sats[name]].eci_states[k1])
+        simulated = eci_to_ric(chief_states[k1], run.truth[SATELLITES[name]].eci_states[k1])
         print(
             f"{name:<24}{dvs[0]:>12.2f}{dvs[1]:>12.2f}{1e3 * plan.total_dv:>12.2f}"
             f"{1e9 * np.linalg.norm(planned[:3] - TARGET):>9.2f} µm"
@@ -120,7 +117,7 @@ def main() -> None:
     scene = Scene(EPOCH, run.t)
     scene.add("chief", truth=chief_states)
     for name in NAMES:
-        scene.add(name, truth=run.truth[sats[name]].eci_states)
+        scene.add(name, truth=run.truth[SATELLITES[name]].eci_states)
     out = Path(__file__).parent / "out"
     out.mkdir(exist_ok=True)
     page = out / "manoeuvre_planning_ric.html"

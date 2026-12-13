@@ -64,46 +64,47 @@ _STILL_TOLERANCE = 1e-11
 
 
 class _LambertArc(NamedTuple):
-    """A planned Lambert arc: the departure and arrival velocities, and the chief's ECI state on arrival."""
+    """A planned Lambert arc: the departure manoeuvre, the arrival velocity, and the chief's ECI state on arrival."""
 
-    v1: F64
+    departure: Manoeuvre
     v2: F64
     r2: F64
     chief_arrival: F64
 
 
-def _state(x: npt.ArrayLike, name: str) -> F64:
-    state = np.array(x, dtype=np.float64)
-    if state.shape != (6,):
-        raise ValueError(f"{name} state must have shape (6,), got {state.shape}")
-    if not np.all(np.isfinite(state)):
-        raise ValueError(f"{name} state must be finite, got {state}")
-    return state
+def _vector(x: npt.ArrayLike, shape: tuple[int], name: str) -> F64:
+    """``x`` as a float64 array, checked to have ``shape`` and to be finite (``ValueError`` naming ``name``)."""
+    vector = np.array(x, dtype=np.float64)
+    if vector.shape != shape:
+        raise ValueError(f"{name} must have shape {shape}, got {vector.shape}")
+    if not np.all(np.isfinite(vector)):
+        raise ValueError(f"{name} must be finite, got {vector}")
+    return vector
+
+
+def _states(deputy: npt.ArrayLike, chief: npt.ArrayLike) -> tuple[F64, F64]:
+    return _vector(deputy, (6,), "deputy state"), _vector(chief, (6,), "chief state")
 
 
 def _lambert_arc(
     deputy: F64,
     chief: F64,
     tof: float,
-    target_position_ric: npt.ArrayLike,
+    target_position_ric: F64,
+    *,
     revs: int,
     branch: LambertBranch | None,
     retrograde: bool,
     mu: float,
 ) -> _LambertArc:
-    """Solve the deputy's Lambert arc to the target RIC position about the two-body chief at ``tof``.
+    """Solve the deputy's Lambert arc to the (validated) target RIC position about the two-body chief at ``tof``.
 
-    Validates ``tof`` and the target; refuses a hyperbolic arc with ``HyperbolicOrbitError``.
+    Validates ``tof``; refuses a hyperbolic arc with ``HyperbolicOrbitError``.
     """
     if not np.isfinite(tof) or tof <= 0.0:
         raise ValueError(f"tof must be finite and > 0, got {tof}")
-    target = np.array(target_position_ric, dtype=np.float64)
-    if target.shape != (3,):
-        raise ValueError(f"target RIC position must have shape (3,), got {target.shape}")
-    if not np.all(np.isfinite(target)):
-        raise ValueError(f"target RIC position must be finite, got {target}")
     chief_arrival = TwoBodyOrbit(chief, mu).propagate(tof)
-    r2 = ric_to_eci(chief_arrival, np.concatenate([target, np.zeros(3)]))[:3]
+    r2 = ric_to_eci(chief_arrival, np.concatenate([target_position_ric, np.zeros(3)]))[:3]
     r1 = deputy[:3]
     normal = np.cross(r1, deputy[3:])
     v1, v2 = solve_lambert(r1, r2, tof, normal, mu, revs=revs, branch=branch, retrograde=retrograde)
@@ -113,7 +114,7 @@ def _lambert_arc(
         raise HyperbolicOrbitError(
             f"the Lambert arc for tof = {tof} s is not elliptic, so it can't be propagated: {error}"
         ) from error
-    return _LambertArc(v1, v2, r2, chief_arrival)
+    return _LambertArc(Manoeuvre(0.0, v1 - deputy[3:]), v2, r2, chief_arrival)
 
 
 def plan_intercept(
@@ -138,10 +139,10 @@ def plan_intercept(
     finite and > 0; ``HyperbolicOrbitError`` if the Lambert arc (or the chief) isn't elliptic, because `Ephemeris`
     and the formation sim can't propagate it; ``LambertError`` from the solver.
     """
-    deputy_state, chief_state = _state(deputy, "deputy"), _state(chief, "chief")
-    arc = _lambert_arc(deputy_state, chief_state, tof, target_position_ric, revs, branch, retrograde, mu)
-    departure = Manoeuvre(0.0, arc.v1 - deputy_state[3:])
-    return ManoeuvrePlan((departure,), revs, branch, np.concatenate([arc.r2, arc.v2]))
+    deputy_state, chief_state = _states(deputy, chief)
+    target = _vector(target_position_ric, (3,), "target RIC position")
+    arc = _lambert_arc(deputy_state, chief_state, tof, target, revs=revs, branch=branch, retrograde=retrograde, mu=mu)
+    return ManoeuvrePlan((arc.departure,), revs, branch, np.concatenate([arc.r2, arc.v2]))
 
 
 def plan_rendezvous(
@@ -162,15 +163,13 @@ def plan_rendezvous(
 
     Raises as `plan_intercept`, and ``ValueError`` for a target not finite with shape (6,).
     """
-    deputy_state, chief_state = _state(deputy, "deputy"), _state(chief, "chief")
-    target = np.array(target_ric_state, dtype=np.float64)
-    if target.shape != (6,):
-        raise ValueError(f"target RIC state must have shape (6,), got {target.shape}")
-    if not np.all(np.isfinite(target)):
-        raise ValueError(f"target RIC state must be finite, got {target}")
-    arc = _lambert_arc(deputy_state, chief_state, tof, target[:3], revs, branch, retrograde, mu)
+    deputy_state, chief_state = _states(deputy, chief)
+    target = _vector(target_ric_state, (6,), "target RIC state")
+    arc = _lambert_arc(
+        deputy_state, chief_state, tof, target[:3], revs=revs, branch=branch, retrograde=retrograde, mu=mu
+    )
     v_target = ric_to_eci(arc.chief_arrival, target)[3:]
-    manoeuvres = (Manoeuvre(0.0, arc.v1 - deputy_state[3:]), Manoeuvre(tof, v_target - arc.v2))
+    manoeuvres = (arc.departure, Manoeuvre(tof, v_target - arc.v2))
     return ManoeuvrePlan(manoeuvres, revs, branch, np.concatenate([arc.r2, v_target]))
 
 
@@ -198,8 +197,9 @@ def plan_closing_speed_intercept(
     """
     if not np.isfinite(closing_speed) or closing_speed < 0.0:
         raise ValueError(f"closing speed must be finite and >= 0, got {closing_speed}")
-    deputy_state, chief_state = _state(deputy, "deputy"), _state(chief, "chief")
-    arc = _lambert_arc(deputy_state, chief_state, tof, target_position_ric, revs, branch, retrograde, mu)
+    deputy_state, chief_state = _states(deputy, chief)
+    target = _vector(target_position_ric, (3,), "target RIC position")
+    arc = _lambert_arc(deputy_state, chief_state, tof, target, revs=revs, branch=branch, retrograde=retrograde, mu=mu)
     rate = eci_to_ric(arc.chief_arrival, np.concatenate([arc.r2, arc.v2]))[3:]
     speed = float(np.linalg.norm(rate))
     if speed <= _STILL_TOLERANCE * float(np.linalg.norm(arc.v2)):
@@ -212,5 +212,5 @@ def plan_closing_speed_intercept(
     else:
         dv_ric = (closing_speed - speed) / speed * rate
     dv = vector_from_ric(arc.chief_arrival, dv_ric)
-    manoeuvres = (Manoeuvre(0.0, arc.v1 - deputy_state[3:]), Manoeuvre(tof, dv))
+    manoeuvres = (arc.departure, Manoeuvre(tof, dv))
     return ManoeuvrePlan(manoeuvres, revs, branch, np.concatenate([arc.r2, arc.v2 + dv]))

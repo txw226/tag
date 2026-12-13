@@ -18,6 +18,8 @@ from tag.propagation import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tag.propagation import LambertBranch
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
@@ -98,14 +100,6 @@ def test_multi_revolution_rendezvous_and_closing_speed_intercept_reach_their_tar
     assert np.linalg.norm(after[3:]) == pytest.approx(0.002, abs=1e-9)
 
 
-def test_two_manoeuvre_plans_refuse_a_hyperbolic_arc() -> None:
-    far_ahead = np.array([0.0, 2000.0, 0.0])
-    with pytest.raises(HyperbolicOrbitError, match="Lambert arc"):
-        plan_rendezvous(DEPUTY, CHIEF, 60.0, [*far_ahead, 0.0, 0.0, 0.0])
-    with pytest.raises(HyperbolicOrbitError, match="Lambert arc"):
-        plan_closing_speed_intercept(DEPUTY, CHIEF, 60.0, far_ahead, 0.0)
-
-
 @pytest.mark.parametrize(
     ("target", "match"),
     [(TARGET, r"target RIC state must have shape \(6,\)"), ([0.0] * 5 + [np.nan], "target RIC state must be finite")],
@@ -136,10 +130,21 @@ def test_shifted_offsets_the_manoeuvre_times_and_keeps_the_rest() -> None:
     np.testing.assert_array_equal(moved.arrival_state, plan.arrival_state)
 
 
-def test_a_time_of_flight_needing_a_hyperbolic_arc_is_refused() -> None:
-    far_ahead = np.array([0.0, 2000.0, 0.0])  # 2000 km ahead, in a minute: ~33 km/s, far above escape
+FAR_AHEAD = np.array([0.0, 2000.0, 0.0])  # 2000 km ahead, in a minute: ~33 km/s, far above escape
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        lambda: plan_intercept(DEPUTY, CHIEF, 60.0, FAR_AHEAD),
+        lambda: plan_rendezvous(DEPUTY, CHIEF, 60.0, [*FAR_AHEAD, 0.0, 0.0, 0.0]),
+        lambda: plan_closing_speed_intercept(DEPUTY, CHIEF, 60.0, FAR_AHEAD, 0.0),
+    ],
+    ids=["intercept", "rendezvous", "closing_speed_intercept"],
+)
+def test_a_time_of_flight_needing_a_hyperbolic_arc_is_refused(plan: Callable[[], object]) -> None:
     with pytest.raises(HyperbolicOrbitError, match="Lambert arc"):
-        plan_intercept(DEPUTY, CHIEF, 60.0, far_ahead)
+        plan()
 
 
 def test_a_polar_deputy_plans_a_prograde_intercept_along_its_own_motion() -> None:

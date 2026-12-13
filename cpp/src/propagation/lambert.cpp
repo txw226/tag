@@ -1,6 +1,6 @@
 // Lambert's problem after Izzo (2015), "Revisiting Lambert's problem", Celest. Mech. Dyn. Astr. 121.
 //
-// Everything is nondimensional in Izzo's variables: lambda (the transfer geometry, in [-1, 1]), T (the time
+// Everything is nondimensional in Izzo's variables: lambda (the geometry of r1 and r2, in [-1, 1]), T (the time
 // of flight scaled by sqrt(2 mu / s^3)) and x (the unknown; x < 1 ellipses, x = 1 parabola, x > 1
 // hyperbolas). T(x) is solved for x by Householder iterations, and the velocities follow in closed form.
 #include "tag/propagation/lambert.hpp"
@@ -21,8 +21,8 @@ Vec3 add_scaled(const Vec3 &a, const Vec3 &b, double k) noexcept {
   return {a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]};
 }
 
-// The transfer in Izzo's variables, plus what the velocity reconstruction needs.
-struct Geometry {
+// The Lambert problem in Izzo's variables, plus what the velocity reconstruction needs.
+struct IzzoVariables {
   double lambda;
   double one_minus_lambda2; // 1 - lambda^2 = c / s, kept exact rather than recomputed from lambda
   double T;                 // nondimensional time of flight
@@ -43,8 +43,9 @@ struct Geometry {
 // lambda = sqrt(r1 r2) cos(theta / 2) / s and sigma = 2 sqrt(r1 r2) sin(theta / 2) / c stay accurate at
 // 0 and 180 deg. The plane's normal comes from ir1 and the part of ir2 perpendicular to it, which keeps
 // r2 in the plane to rounding even when the transfer angle is near 0 or 180 deg.
-Geometry geometry(const Vec3 &r1, const Vec3 &r2, double tof, const Vec3 &normal, double mu, bool retrograde) noexcept {
-  Geometry g{};
+IzzoVariables izzo_variables(const Vec3 &r1, const Vec3 &r2, double tof, const Vec3 &normal, double mu,
+                             bool retrograde) noexcept {
+  IzzoVariables g{};
   g.r1_norm = norm(r1);
   g.r2_norm = norm(r2);
   g.ir1 = scaled(r1, 1.0 / g.r1_norm);
@@ -126,7 +127,7 @@ double time_of_flight(double x, double lambda, double one_minus_lambda2, int rev
   }
   // Lancaster's form. With f = y (z - lambda x), f^2 + g^2 = 1 for ellipses (cos d = g, sin d = f) and
   // g^2 - f^2 = 1 for hyperbolas, so d = atan2(f, g) rather than acos(g), which loses half the digits
-  // near the 0 and 360 deg transfers, where g -> +-1. When lambda x > 0, z - lambda x and x - lambda z
+  // near transfer angles of 0 and 360 deg, where g -> +-1. When lambda x > 0, z - lambda x and x - lambda z
   // cancel as lambda^2 -> 1; their rationalized forms use 1 - lambda^2 exactly.
   const double y = std::sqrt(std::abs(E));
   const double g = x * z - lambda * E;
@@ -186,7 +187,7 @@ enum class Side { any, below, above };
 // within lambert_t_tolerance of T. A step out of the domain (x <= -1; also x >= 1 when revs >= 1), or
 // an iterate on the wrong side of the minimum, is replaced by one halfway to the side's domain edge and
 // never counts as converged.
-int householder(double T, double &x, const Geometry &g, int revs, Side side, int max_iterations) noexcept {
+int householder(double T, double &x, const IzzoVariables &g, int revs, Side side, int max_iterations) noexcept {
   const double edge = side == Side::above ? 1.0 : -1.0;
   for (int iteration = 1; iteration <= max_iterations; ++iteration) {
     const double tof = time_of_flight(x, g.lambda, g.one_minus_lambda2, revs);
@@ -229,7 +230,7 @@ struct MinimumTime {
 // The minimum of T(x) for revs >= 1: Halley's method on dT/dx = 0, safeguarded by bisection. dT/dx = -2
 // at x = 0 and T -> infinity as x -> 1, so the minimum lies in (0, 1); T isn't convex there for lambda near
 // -1 (transfer angles near 360 deg), where unguarded Halley steps from x = 0 leave the domain.
-MinimumTime minimum_time(const Geometry &g, int revs) noexcept {
+MinimumTime minimum_time(const IzzoVariables &g, int revs) noexcept {
   double lo = 0.0; // dT/dx < 0 here
   double hi = 1.0; // dT/dx > 0 here
   double x = 0.0;
@@ -261,7 +262,7 @@ bool lambert_collinear(const Vec3 &r1, const Vec3 &r2) noexcept {
 
 LambertSolution solve_lambert(const Vec3 &r1, const Vec3 &r2, double tof, const Vec3 &normal, double mu,
                               bool retrograde, int revs, LambertBranch branch, int max_iterations) noexcept {
-  const Geometry g = geometry(r1, r2, tof, normal, mu, retrograde);
+  const IzzoVariables g = izzo_variables(r1, r2, tof, normal, mu, retrograde);
   double x;
   Side side = Side::any;
   if (revs == 0) {
