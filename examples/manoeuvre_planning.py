@@ -56,15 +56,11 @@ CLOSING_SPEED = 0.002  # km/s (2 m/s), well below the coasting arrival's ~18 m/s
 NAMES = ("intercept", "rendezvous", "closing-speed intercept")
 
 
-def fly(seed: int, deputy_manoeuvres: dict[str, ManoeuvrePlan] | None) -> FormationRun:
+def fly(seed: int, plans: dict[str, ManoeuvrePlan] | None) -> FormationRun:
     """The formation sim of the chief and one deputy copy per plan, each flying its plan's manoeuvres if given."""
     chief = Satellite("chief")
     deputies = {name: Satellite(name) for name in NAMES}
-    manoeuvres = (
-        {}
-        if deputy_manoeuvres is None
-        else {deputies[n]: p.shifted(COAST).manoeuvres for n, p in deputy_manoeuvres.items()}
-    )
+    manoeuvres = {} if plans is None else {deputies[n]: p.shifted(COAST).manoeuvres for n, p in plans.items()}
     return simulate(
         EPOCH,
         {chief: CHIEF, **dict.fromkeys(deputies.values(), DEPUTY)},
