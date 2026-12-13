@@ -1,10 +1,11 @@
 """Formation showcase for tag.viz: a manoeuvring chief, its virtual chief and an EKF-tracked deputy.
 
-A chief on a near-circular LEO makes a small prograde impulsive Δv a third of the way through the run (built by
-restarting ``TwoBodyOrbit`` from the post-burn state). A virtual chief continues the pre-burn orbit and is the RIC
-chief, so the chief is seen leaving the origin after the burn: it rises and drifts behind. A deputy flies a
-drift-free relative orbit about a km away (same semi-major axis, slightly different e, RAAN and mean anomaly) and is
-tracked by the orbit EKF from coarse 3D fixes; its covariance bubble (``--sigma``) shrinks as the filter converges.
+Both satellites come from the formation sim (``tag.filtering.sims.formation``). A chief on a near-circular LEO makes a
+small in-track (prograde) manoeuvre a third of the way through the run. Its virtual chief, the two-body orbit of its
+initial state, is the RIC chief, so the chief is seen leaving the origin after the burn: it rises and drifts behind. A
+deputy flies a drift-free relative orbit about a km away (same semi-major axis, slightly different e, RAAN and mean
+anomaly) and is tracked by the orbit EKF from coarse 3D fixes; its covariance bubble (``--sigma``) shrinks as the
+filter converges. Both satellites feel the same small unmodelled accelerations.
 It writes two pages: the ECI page (the orbits about the Earth) and the RIC page about the virtual chief (C vs R,
 C vs I, the 3D RIC view and R vs I, with the Sun toggle), with the deputy→chief sun angle and the deputy–chief range
 as strips below the grid and in the readout.
@@ -24,17 +25,17 @@ from pathlib import Path
 
 import numpy as np
 
-from tag.filtering.sims.orbit import make_filter, simulate
-from tag.propagation import EARTH_MU, TwoBodyOrbit, keplerian_to_cartesian, ric_relative_position
-from tag.viz import scene_from_orbit_run
+from tag.filtering.sims.formation import make_filter, simulate
+from tag.propagation import EARTH_MU, Manoeuvre, Satellite, keplerian_to_cartesian, ric_relative_position
+from tag.viz import Scene
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)  # calendar epoch of the first grid time
 DT = 10.0  # s, grid step
 A = 6878.0  # km, semi-major axis (period ≈ 94.6 min)
 ORBITS = 1.5  # run length in periods
-BURN_AT = 1.0 / 3.0  # fraction of the run at which the chief burns
+MANOEUVRE_AT = 1.0 / 3.0  # fraction of the run at which the chief burns
 DV = 0.1e-3  # km/s (0.1 m/s) prograde
-ACCEL_STD = 1e-7  # km/s^2 (0.1 mm/s^2), the deputy's unmodelled accelerations
+ACCEL_STD = 1e-7  # km/s^2 (0.1 mm/s^2), unmodelled accelerations
 POS_STD = 0.2  # km (200 m) per axis
 FIX_EVERY = 12  # one fix every 2 min
 VEL_STD = 2e-3  # km/s (2 m/s), the filter's initial velocity uncertainty
@@ -51,31 +52,43 @@ def main() -> None:
     args = parser.parse_args()
 
     rng = np.random.default_rng(args.seed)
+    chief, deputy = Satellite("chief"), Satellite("deputy")
     period = 2 * np.pi * np.sqrt(A**3 / EARTH_MU)
-    deputy = simulate(DEPUTY, DT, ACCEL_STD, POS_STD, rng, t_max=ORBITS * period, gnss_every=FIX_EVERY)
-    ts = deputy.t
+    t_max = ORBITS * period
+    t_manoeuvre = DT * round(MANOEUVRE_AT * t_max / DT)  # on a grid time, so that row is post-burn
+    run = simulate(
+        EPOCH,
+        {chief: CHIEF, deputy: DEPUTY},
+        DT,
+        t_max,
+        ACCEL_STD,
+        POS_STD,
+        rng,
+        manoeuvres={chief: [Manoeuvre(t_manoeuvre, [0.0, DV, 0.0], frame="ric")]},
+        gnss_every=FIX_EVERY,
+    )
+    ts = run.t
+    chief_states, virtual = run.truth[chief].eci_states, run.virtual_chief(chief).eci_states
+
+    # The deputy's EKF starts from its first fix, so its estimate is NaN ("no estimate yet") at the first grid time.
     guess = DEPUTY[3:] + VEL_STD * rng.standard_normal(3)  # the filter knows the velocity only roughly
-    result = make_filter(deputy, velocity_guess=guess, velocity_std=VEL_STD).filter(deputy.measurements[1:])
+    result = make_filter(run, deputy, velocity_guess=guess, velocity_std=VEL_STD).filter(run.measurements[deputy][1:])
+    deputy_truth = run.truth[deputy].eci_states
+    estimate = np.vstack([np.full((1, 6), np.nan), result.x_post])
+    covariance = np.concatenate([np.full((1, 6, 6), np.nan), result.P_post])
 
-    # The virtual chief continues the pre-burn orbit; the chief restarts from the post-burn state at the burn.
-    virtual = TwoBodyOrbit(CHIEF).propagate_many(ts)
-    k_burn = round(BURN_AT * (ts.size - 1))
-    post_burn = virtual[k_burn].copy()
-    post_burn[3:] += DV * post_burn[3:] / np.linalg.norm(post_burn[3:])
-    chief = virtual.copy()
-    chief[k_burn:] = TwoBodyOrbit(post_burn).propagate_many(ts[k_burn:] - ts[k_burn])
-
-    scene = scene_from_orbit_run(deputy, result, EPOCH, name="deputy", show_covariance=True)
-    scene.add("chief", truth=chief)
+    scene = Scene(EPOCH, ts)
+    scene.add("deputy", truth=deputy_truth, estimate=estimate, covariance=covariance, show_covariance=True)
+    scene.add("chief", truth=chief_states)
     scene.add_virtual_chief("virtual chief", virtual)
 
-    err = 1e3 * np.linalg.norm(result.x_post[:, :3] - deputy.truth[1:, :3], axis=1)
+    err = 1e3 * np.linalg.norm(result.x_post[:, :3] - deputy_truth[1:, :3], axis=1)
     rss_sigma = 1e3 * np.sqrt(np.trace(result.P_post[:, :3, :3], axis1=1, axis2=2))
     late_rms = np.sqrt(np.mean(err[err.size // 2 :] ** 2))
-    away = np.linalg.norm(ric_relative_position(virtual, chief[:, :3]), axis=1)
+    away = np.linalg.norm(ric_relative_position(virtual, chief_states[:, :3]), axis=1)
     print(f"epoch: {EPOCH:%Y-%m-%d %H:%M} UTC  steps: {ts.size}  arc: {ts[-1] / 60:.1f} min ({ORBITS} orbits)")
     print(
-        f"chief burn: {1e3 * DV:.1f} m/s prograde at t = {ts[k_burn]:.0f} s; "
+        f"chief burn: {1e3 * DV:.1f} m/s in-track at t = {t_manoeuvre:.0f} s; "
         f"{away[-1]:.2f} km from its virtual chief at the end"
     )
     print(

@@ -1,9 +1,18 @@
+from datetime import UTC, datetime
+
 import numpy as np
 import pytest
 
 from tag.filtering.kalman import numerical_jacobian
 from tag.filtering.sims.orbit import is_elliptic, make_filter, make_model, simulate
-from tag.propagation import EARTH_MU, HyperbolicOrbitError, TwoBodyOrbit, keplerian_to_cartesian
+from tag.propagation import (
+    EARTH_MU,
+    Ephemeris,
+    HyperbolicOrbitError,
+    Manoeuvre,
+    TwoBodyOrbit,
+    keplerian_to_cartesian,
+)
 
 DT = 10.0  # s
 ACCEL_STD = 1e-6  # km/s^2 (1 mm/s^2)
@@ -193,3 +202,92 @@ def test_model_follows_a_changed_dt_or_mu():
     np.testing.assert_array_equal(m.f(LEO), TwoBodyOrbit(LEO).propagate(2 * DT))
     m.mu = 0.9 * EARTH_MU
     np.testing.assert_array_equal(m.F_jac(LEO), TwoBodyOrbit(LEO, 0.9 * EARTH_MU).propagate_with_stm(2 * DT)[1])
+
+
+# --- Known manoeuvre as a control input u = [dv_x, dv_y, dv_z (ECI), tau] ----------------------
+
+DV = np.array([2e-3, -1e-3, 5e-4])  # km/s
+
+
+@pytest.mark.parametrize("tau", [0.3 * DT, DT])
+def test_manoeuvre_transition_restarts_two_body_from_the_post_manoeuvre_state(tau):
+    m = make_model(DT, ACCEL_STD, POS_STD)
+    pre = TwoBodyOrbit(LEO).propagate(tau)
+    post = pre + np.concatenate([np.zeros(3), DV])
+    expected = TwoBodyOrbit(post).propagate(DT - tau)
+    np.testing.assert_allclose(m.f(LEO, np.append(DV, tau)), expected, rtol=1e-14)
+
+
+@pytest.mark.parametrize("frame", ["eci", "ric"])
+@pytest.mark.parametrize("tau", [0.3 * DT, DT])
+def test_manoeuvre_transition_matches_the_manoeuvre_aware_ephemeris_over_one_step(tau, frame):
+    m = make_model(DT, ACCEL_STD, POS_STD)
+    manoeuvre = Manoeuvre(tau, DV, frame=frame)
+    ephemeris = Ephemeris.from_two_body_orbit(
+        TwoBodyOrbit(LEO), datetime(2026, 12, 11, 12, 0, tzinfo=UTC), [0.0, DT], [manoeuvre]
+    )
+    u = np.append(manoeuvre.dv_eci(TwoBodyOrbit(LEO).propagate(tau)), tau)
+    np.testing.assert_allclose(m.f(LEO, u), ephemeris.eci_states[1], rtol=1e-14)
+
+
+@pytest.mark.parametrize("tau", [0.3 * DT, DT])
+def test_manoeuvre_jacobian_matches_a_central_difference_of_the_transition(tau):
+    m = make_model(DT, ACCEL_STD, POS_STD)
+    u = np.append(DV, tau)
+    F, F_num = m.F_jac(LEO, u), numerical_jacobian(lambda x: m.f(x, u), LEO)
+    np.testing.assert_allclose(F, F_num, rtol=0, atol=1e-6 * np.abs(F_num).max())
+
+
+@pytest.mark.parametrize("u", [None, np.full(4, np.nan)])
+def test_no_manoeuvre_control_is_bit_identical_to_no_control(u):
+    m = make_model(DT, ACCEL_STD, POS_STD)
+    x, stm = TwoBodyOrbit(LEO, EARTH_MU).propagate_with_stm(DT)
+    np.testing.assert_array_equal(m.f(LEO, u), x)
+    np.testing.assert_array_equal(m.F_jac(LEO, u), stm)
+
+
+@pytest.mark.parametrize(
+    "u, match",
+    [
+        (np.append(DV, 0.0), "tau"),
+        (np.append(DV, -1.0), "tau"),
+        (np.append(DV, DT * (1 + 1e-12)), "tau"),
+        ([np.nan, 0.0, 0.0, 5.0], "finite"),
+        ([0.0, 0.0, np.inf, 5.0], "finite"),
+        (np.append(DV, np.nan), "finite"),
+        (DV, "shape"),
+        (np.zeros((1, 4)), "shape"),
+    ],
+)
+def test_bad_control_raises(u, match):
+    m = make_model(DT, ACCEL_STD, POS_STD)
+    with pytest.raises(ValueError, match=match):
+        m.f(LEO, u)
+    with pytest.raises(ValueError, match=match):
+        m.F_jac(LEO, u)
+
+
+def test_transition_and_jacobian_share_one_propagation_keyed_on_the_control(monkeypatch):
+    import tag.filtering.sims.orbit as orbit_module
+
+    constructed = []
+
+    def counting_orbit(*args):
+        constructed.append(args)
+        return TwoBodyOrbit(*args)
+
+    monkeypatch.setattr(orbit_module, "TwoBodyOrbit", counting_orbit)
+    m = make_model(DT, ACCEL_STD, POS_STD)
+    u = np.append(DV, 0.5 * DT)
+    x_manoeuvre = m.f(LEO, u)
+    per_propagation = len(constructed)  # two orbits: before and after the burn
+    m.F_jac(LEO, u)
+    assert len(constructed) == per_propagation
+    # A different control, or none, is a new propagation with a different result.
+    u2 = np.append(DV, 0.25 * DT)
+    assert not np.array_equal(m.f(LEO, u2), x_manoeuvre)
+    assert len(constructed) == 2 * per_propagation
+    m.F_jac(LEO, u2)
+    assert len(constructed) == 2 * per_propagation
+    assert not np.array_equal(m.f(LEO), x_manoeuvre)
+    assert len(constructed) == 2 * per_propagation + 1

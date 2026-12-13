@@ -49,6 +49,10 @@ A spacecraft's identity (its name, and later its fixed properties), never its st
 A satellite's states over a time grid, with covariances when it is an estimate. Held beside the satellite, not inside it.
 _Avoid_: Track (a filtering term for fixes attributed to one object)
 
+**Manoeuvre**:
+An instantaneous change Δv in a satellite's velocity at a given time, its position continuous. A satellite's state at the manoeuvre's time is the post-manoeuvre state.
+_Avoid_: Burn (prose only), impulse, Δv (the size of a manoeuvre, not the event)
+
 **Hyperbolic orbit**:
 An orbit with eccentricity ≥ 1, i.e. one that escapes. Outside the propagator's domain.
 _Avoid_: Open orbit, escape trajectory
@@ -77,7 +81,7 @@ The orbit the RIC frame is built from and centred on, whether or not a satellite
 _Avoid_: Reference satellite, target (reserved for observation geometry), leader
 
 **Virtual chief**:
-A chief that no satellite occupies: a reference orbit, such as a chief satellite's orbit before it manoeuvred.
+A chief that no satellite occupies: a reference orbit, such as a chief satellite's orbit before it manoeuvred. A virtual chief never manoeuvres.
 _Avoid_: Reference satellite, ghost
 
 **Deputy**:
