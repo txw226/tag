@@ -5,6 +5,7 @@
 #include <format>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -14,12 +15,14 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 
 #include "tag/propagation/cartesian.hpp"
 #include "tag/propagation/central_difference.hpp"
 #include "tag/propagation/elements.hpp"
 #include "tag/propagation/kepler.hpp"
+#include "tag/propagation/lambert.hpp"
 #include "tag/propagation/mean_elements.hpp"
 #include "tag/propagation/two_body.hpp"
 
@@ -31,6 +34,11 @@ namespace {
 
 // Raised as tag.propagation.HyperbolicOrbitError (a ValueError subclass).
 class HyperbolicOrbitError : public std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+// Raised as tag.propagation.LambertError (a ValueError subclass).
+class LambertError : public std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
@@ -71,6 +79,7 @@ void require_elliptic(const tp::State &rv, double mu) {
 #define ARRAY_LIKE "numpy.typing.ArrayLike"
 #define FLOAT_ARRAY "numpy.typing.NDArray[numpy.float64]"
 #define ANOMALY "typing.Literal['mean', 'true', 'eccentric']"
+#define BRANCH "typing.Literal['short_period', 'long_period']"
 
 // A float64 numpy array of shape (6,) owning a copy of the values.
 using Vector6 = nb::ndarray<nb::numpy, double, nb::shape<6>>;
@@ -249,6 +258,68 @@ double inclination_deg(const tp::Elements &eq) {
   return 2.0 * std::atan(std::hypot(eq[tp::eq::p], eq[tp::eq::q])) * 180.0 / std::numbers::pi;
 }
 
+// A float64 numpy array of shape (3,) owning a copy of the values.
+using Vector3 = nb::ndarray<nb::numpy, double, nb::shape<3>>;
+
+Vector3 to_numpy(const tp::Vec3 &v) {
+  auto *data = new double[3];
+  std::copy(v.begin(), v.end(), data);
+  nb::capsule owner(data, [](void *p) noexcept { delete[] static_cast<double *>(p); });
+  return Vector3(data, {3}, owner);
+}
+
+void require_finite_nonzero(const tp::Vec3 &v, const char *name) {
+  for (const double x : v) {
+    if (!std::isfinite(x)) {
+      throw nb::value_error(std::format("{} must be finite", name).c_str());
+    }
+  }
+  if (tp::norm(v) == 0.0) {
+    throw nb::value_error(std::format("{} must be nonzero", name).c_str());
+  }
+}
+
+// Validates solve_lambert's input, establishing the core's preconditions.
+void require_lambert_input(const tp::Vec3 &r1, const tp::Vec3 &r2, double tof, const tp::Vec3 &normal, double mu,
+                           int revs, const std::optional<std::string> &branch) {
+  require_finite_nonzero(r1, "r1");
+  require_finite_nonzero(r2, "r2");
+  require_finite_nonzero(normal, "normal");
+  if (!(std::isfinite(tof) && tof > 0.0)) {
+    throw nb::value_error(std::format("tof must be finite and positive, got {}", tof).c_str());
+  }
+  require_positive_mu(mu);
+  if (revs < 0) {
+    throw nb::value_error(std::format("revs must be >= 0, got {}", revs).c_str());
+  }
+  if (revs > 0) {
+    throw nb::value_error(
+        std::format("revs = {} is not supported yet: only zero-revolution arcs (revs = 0) are", revs).c_str());
+  }
+  if (branch) {
+    throw nb::value_error(std::format("branch must be None when revs = 0, got '{}'", *branch).c_str());
+  }
+  if (r1 == r2) {
+    throw nb::value_error("r1 and r2 must differ");
+  }
+  if (tp::lambert_collinear(r1, r2) && tp::lambert_collinear(r1, normal)) {
+    throw nb::value_error("normal must not be parallel to r1 when r1 and r2 are collinear: it sets the arc's plane");
+  }
+}
+
+// solve_lambert with validated input: (v1, v2), or LambertError when the iteration doesn't converge.
+nb::tuple checked_lambert(const tp::Vec3 &r1, const tp::Vec3 &r2, double tof, const tp::Vec3 &normal, double mu,
+                          int revs, const std::optional<std::string> &branch, bool retrograde, int max_iterations) {
+  require_lambert_input(r1, r2, tof, normal, mu, revs, branch);
+  const tp::LambertSolution arc =
+      tp::solve_lambert(r1, r2, tof, normal, mu, retrograde, revs, tp::LambertBranch::short_period, max_iterations);
+  if (arc.status != tp::LambertStatus::converged) {
+    throw LambertError(std::format("Lambert solve did not converge: |dx| > {} after {} iterations",
+                                   tp::lambert_x_tolerance, arc.iterations));
+  }
+  return nb::make_tuple(to_numpy(arc.v1), to_numpy(arc.v2));
+}
+
 constexpr const char *critical_inclination_note =
     "the Brouwer-Lyddane theory is singular at the critical inclination, 63.43 deg or 116.57 deg";
 
@@ -258,6 +329,7 @@ NB_MODULE(_propagation, m) {
   m.doc() = "Compiled core of tag.propagation.";
 
   nb::exception<HyperbolicOrbitError>(m, "HyperbolicOrbitError", PyExc_ValueError);
+  nb::exception<LambertError>(m, "LambertError", PyExc_ValueError);
   m.attr("EARTH_MU") = tp::earth_mu;
   m.attr("EARTH_RE") = tp::earth_re;
   m.attr("EARTH_J2") = tp::earth_j2;
@@ -411,6 +483,38 @@ NB_MODULE(_propagation, m) {
       "mean_anomaly"_a, "e"_a,
       "Solve Kepler's equation E - e sin E = M for the eccentric anomaly E (radians).\n\n"
       "E is in the same revolution as M. Raises ValueError unless 0 <= e < 1 and M is finite.");
+
+  m.def(
+      "solve_lambert",
+      [](const tp::Vec3 &r1, const tp::Vec3 &r2, double tof, const tp::Vec3 &normal, double mu, int revs,
+         const std::optional<std::string> &branch, bool retrograde) {
+        return checked_lambert(r1, r2, tof, normal, mu, revs, branch, retrograde, tp::lambert_max_iterations);
+      },
+      "r1"_a, "r2"_a, "tof"_a, "normal"_a, "mu"_a = tp::earth_mu, nb::kw_only(), "revs"_a = 0, "branch"_a = nb::none(),
+      "retrograde"_a = false,
+      nb::sig("def solve_lambert(r1: " ARRAY_LIKE ", r2: " ARRAY_LIKE ", tof: float, normal: " ARRAY_LIKE
+              ", mu: float = EARTH_MU, *, revs: int = 0, branch: " BRANCH
+              " | None = None, retrograde: bool = False) -> tuple[" FLOAT_ARRAY ", " FLOAT_ARRAY "]"),
+      "The velocities (v1, v2), each shape (3,), at both ends of the Lambert arc from r1 to r2 in tof.\n\n"
+      "Izzo's (2015) algorithm. The arc is prograde (angular momentum along ``normal``) unless\n"
+      "``retrograde``. When r1 and r2 are collinear (transfer angle 0, 180 or 360 deg, sine below 1e-12),\n"
+      "the arc's plane contains r1 and the part of ``normal`` perpendicular to it (r1 and r2 pointing the\n"
+      "same way give a radial arc). Hyperbolic arcs are returned too. Propagating (r1, v1) for tof reaches\n"
+      "r2 to about 1e-10 of |r2| or better.\n\n"
+      "``revs`` (complete revolutions) and ``branch`` ('short_period' or 'long_period', for revs >= 1)\n"
+      "accept only revs = 0 and branch = None for now. Units are those of ``mu`` (default EARTH_MU: km,\n"
+      "km/s, s). Raises LambertError if the iteration doesn't converge, ValueError for invalid input.");
+
+  m.def(
+      "_solve_lambert_capped",
+      [](const tp::Vec3 &r1, const tp::Vec3 &r2, double tof, const tp::Vec3 &normal, int max_iterations) {
+        return checked_lambert(r1, r2, tof, normal, tp::earth_mu, 0, std::nullopt, false, max_iterations);
+      },
+      "r1"_a, "r2"_a, "tof"_a, "normal"_a, "max_iterations"_a,
+      nb::sig("def _solve_lambert_capped(r1: " ARRAY_LIKE ", r2: " ARRAY_LIKE ", tof: float, normal: " ARRAY_LIKE
+              ", max_iterations: int) -> tuple[" FLOAT_ARRAY ", " FLOAT_ARRAY "]"),
+      "Internal test hook: solve_lambert (zero revolutions, prograde, EARTH_MU) with a lower iteration cap.\n\n"
+      "Not public API; tests use it to hit the cap deterministically.");
 
   m.def(
       "propagate_many",
