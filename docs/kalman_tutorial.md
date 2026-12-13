@@ -10,7 +10,7 @@ interactive plot (also saved in `examples/filtering/out/`). Add `--no-show` to s
 | 2 | Every matrix, one cycle at a time | `kf_anatomy.py`, `projectile_kf.py` |
 | 3 | Linear vs extended KF | `drag_projectile_ekf.py`, `drag_lkf_vs_ekf.py` |
 | 4 | How sensors shape the estimate | `drag_projectile_fusion.py`, `rocket_drag_estimation.py` |
-| 5 | What goes wrong | `pitfalls.py`, `drag_lkf_vs_ekf.py` |
+| 5 | What goes wrong | `pitfalls.py`, `drag_lkf_vs_ekf.py`, `manoeuvre_ekf.py` |
 | 6 | Tuning Q and R | `tuning_sweep.py` |
 | 7 | Metrics cheat sheet | all of the above |
 
@@ -184,6 +184,7 @@ Other common causes, demonstrated elsewhere:
 | cause | symptom | where |
 |---|---|---|
 | unmodelled dynamics (missing physics) | errors drift outside ±2σ, NEES ≫ n, NIS high and correlated | `drag_lkf_vs_ekf.py` (LKF) |
+| unmodelled manoeuvre (a sudden Δv the filter isn't told about) | error leaves the envelope at the burn, NEES jumps ~100×, slow recovery; pass the burn as a control and it stays consistent | `manoeuvre_ekf.py` |
 | strong nonlinearity vs uncertainty | EKF overconfident, occasional huge NEES spikes | camera close to the target (fusion demo docstring) |
 | poor observability / geometry | σ stays large in some direction; heavy-tailed errors | stereo only, at field-of-view edges (fusion) |
 | Q or R mis-set | see §6 | `tuning_sweep.py` |

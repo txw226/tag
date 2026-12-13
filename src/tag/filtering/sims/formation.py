@@ -8,8 +8,13 @@ fix settings, and one :class:`~tag.filtering.sims.orbit.OrbitModel`.
 A satellite's truth steps with the orbit model's control transition (``model.f(x, u)``): through any manoeuvre in
 the step (a RIC Δv rotated to ECI with the true pre-burn state), then the step's noise kick ``Gamma @ a`` at the end,
 so the truth and a filter told about the manoeuvre model a burn step identically. A manoeuvre on a grid time is in the
-step ending there (``tau = dt``), so that row is post-burn; one at time zero is applied to row 0. Each satellite draws
-its noise from its own child of ``rng.spawn``, so adding a satellite doesn't change another's truth or fixes.
+step ending there (``tau = dt``), so that row is post-burn; one at time zero is applied to row 0. A satellite may burn
+at most once per step, the control model's limit. Each satellite draws its noise from its own child of ``rng.spawn``,
+so adding a satellite doesn't change another's truth or fixes.
+
+``run.controls`` holds those control rows, aligned with ``run.measurements[sat][1:]``, so :func:`make_filter`'s EKF
+runs with the manoeuvres known (``filter(zs, us=run.controls[sat])``) or unmodelled (no ``us``). A burn at time zero is
+in the first fix's truth row, absorbed by the initialization, and never a control.
 """
 
 from __future__ import annotations
@@ -21,11 +26,12 @@ from datetime import datetime
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from tag.filtering.sims.orbit import OrbitModel, make_model
+from tag.filtering.kalman import ExtendedKalmanFilter
+from tag.filtering.sims.orbit import OrbitModel, _make_orbit_filter, make_model
 from tag.propagation import EARTH_MU, Ephemeris, Manoeuvre, Satellite, TwoBodyOrbit, vector_from_ric
 from tag.propagation.epoch import calendar_epoch_utc
 
-__all__ = ["FormationRun", "simulate"]
+__all__ = ["FormationRun", "make_filter", "simulate"]
 
 
 @dataclass
@@ -36,6 +42,8 @@ class FormationRun:
     initial_states: dict[Satellite, NDArray]  # (6,) ECI states at t = 0, as given (before any burn at t = 0)
     truth: dict[Satellite, Ephemeris]
     measurements: dict[Satellite, NDArray]  # (N, 3) noisy positions; NaN rows off-rate
+    # (N - 1, 4) orbit model controls [dv_x, dv_y, dv_z (ECI), tau], aligned with measurements[1:]; NaN rows: no burn
+    controls: dict[Satellite, NDArray]
     manoeuvres: dict[Satellite, tuple[Manoeuvre, ...]]  # in time order
     model: OrbitModel
 
@@ -63,9 +71,14 @@ def simulate(
     ``manoeuvres`` maps a satellite to its manoeuvres (times in s from ``epoch``, strictly increasing). Noise settings
     (km/s^2 and km, per axis) and the fix rate are shared, as in :func:`tag.filtering.sims.orbit.simulate`.
 
+    ``run.controls[sat]`` holds each step's manoeuvre as the orbit model's control (Δv rotated to ECI with the true
+    pre-burn state, and its offset ``tau`` into the step), aligned with ``run.measurements[sat][1:]``: pass it as
+    ``us`` to filter with the manoeuvres known, or leave it out to leave them unmodelled.
+
     Raises ``ValueError`` for a manoeuvre outside [0, t_max] or off the grid's end, manoeuvre times not strictly
-    increasing, or a manoeuvre for a satellite not in ``initial_states``; ``HyperbolicOrbitError`` if an initial state
-    (or, improbably, a noisy or post-burn truth state) is not an elliptic orbit.
+    increasing, two manoeuvres of one satellite in the same filter step, or a manoeuvre for a satellite not in
+    ``initial_states``; ``HyperbolicOrbitError`` if an initial state (or, improbably, a noisy or post-burn truth state)
+    is not an elliptic orbit.
     """
     model = make_model(dt, accel_noise_std, position_noise_std, mu, gnss_every)
     n_steps = round(t_max / dt) + 1
@@ -73,9 +86,9 @@ def simulate(
     satellites = tuple(initial_states)
     schedule = _schedule(satellites, manoeuvres, t, t_max)
     starts = {sat: np.array(initial_states[sat], dtype=float).reshape(6) for sat in satellites}
-    truth, measurements = {}, {}
+    truth, measurements, controls = {}, {}, {}
     for sat, child in zip(satellites, rng.spawn(len(satellites)), strict=True):
-        states = _true_states(model, t, starts[sat], schedule[sat], accel_noise_std, child)
+        states, controls[sat] = _true_states(model, t, starts[sat], schedule[sat], accel_noise_std, child)
         truth[sat] = Ephemeris(epoch, t, states)
         measurements[sat] = model.gnss.measure_series(states, child)
     return FormationRun(
@@ -85,8 +98,28 @@ def simulate(
         initial_states=starts,
         truth=truth,
         measurements=measurements,
+        controls=controls,
         manoeuvres=schedule,
         model=model,
+    )
+
+
+def make_filter(
+    run: FormationRun,
+    satellite: Satellite,
+    velocity_guess: ArrayLike,
+    velocity_std: float,
+    max_consecutive_unabsorbed: int | None = None,
+) -> ExtendedKalmanFilter:
+    """EKF for ``satellite``, initialized from its first fix, rejecting non-elliptic posteriors (as
+    :func:`tag.filtering.sims.orbit.make_filter`).
+
+    Feed it ``run.measurements[satellite][1:]``. Its manoeuvres are known if you also pass
+    ``us=run.controls[satellite]`` to ``filter``, unmodelled if you don't. A manoeuvre at time zero is in the first
+    fix's truth row, so the initialization absorbs it either way.
+    """
+    return _make_orbit_filter(
+        run.model, run.measurements[satellite][0], velocity_guess, velocity_std, max_consecutive_unabsorbed
     )
 
 
@@ -111,8 +144,22 @@ def _schedule(
                 )
             if index and burn.t <= burns[index - 1].t:
                 raise ValueError(f"manoeuvre times of {sat!r} must be strictly increasing, fails at index {index}")
+        steps = _step_of(t, burns)
+        for index in range(1, len(burns)):
+            if steps[index] == steps[index - 1]:
+                raise ValueError(
+                    f"manoeuvres {index - 1} and {index} of {sat!r} (t = {burns[index - 1].t}, {burns[index].t}) are "
+                    f"in the same filter step ({t[steps[index] - 1]}, {t[steps[index]]}]; the control model takes "
+                    "one burn per step"
+                )
         schedule[sat] = burns
     return schedule
+
+
+def _step_of(t: NDArray, burns: tuple[Manoeuvre, ...]) -> NDArray:
+    """The grid step holding each burn: step k ends at grid time k, so a burn at t_k is in step k (``tau = dt``) and
+    one at time zero in step 0 (row 0, before any step)."""
+    return np.searchsorted(t, [burn.t for burn in burns], side="left")
 
 
 def _true_states(
@@ -122,21 +169,24 @@ def _true_states(
     burns: tuple[Manoeuvre, ...],
     accel_noise_std: float,
     rng: np.random.Generator,
-) -> NDArray:
-    """One satellite's truth on grid ``t``: the control transition through each step's burns, plus a noise kick."""
-    # Step k ends at grid time k; a burn at t_k belongs to step k (tau = dt), one at time zero to row 0.
-    steps = np.searchsorted(t, [burn.t for burn in burns], side="left")
+) -> tuple[NDArray, NDArray]:
+    """One satellite's truth on grid ``t`` and its controls (N - 1, 4): the control transition through each step's
+    burn, plus a noise kick. A control row is NaN where its step has no burn."""
+    by_step = dict(zip(_step_of(t, burns).tolist(), burns, strict=True))
     states = np.empty((t.size, 6))
+    controls = np.full((t.size - 1, 4), np.nan)
     x = x0.copy()
-    for burn in (b for b, k in zip(burns, steps, strict=True) if k == 0):
-        x[3:] += _dv_eci(burn, x)
+    if 0 in by_step:  # absorbed by the filter's initialization, so never a control
+        x[3:] += _dv_eci(by_step[0], x)
     states[0] = x
     for k in range(1, t.size):
         gust = rng.normal(0.0, accel_noise_std, size=3)
-        in_step = [burn for burn, step in zip(burns, steps, strict=True) if step == k]
-        x = _noise_free_step(model, x, t[k - 1], in_step) + model.Gamma @ gust
+        u = None
+        if k in by_step:
+            u = controls[k - 1] = _control_row(model, x, t[k - 1], by_step[k])
+        x = model.f(x, u) + model.Gamma @ gust
         states[k] = x
-    return states
+    return states, controls
 
 
 def _dv_eci(burn: Manoeuvre, pre_burn: NDArray) -> NDArray:
@@ -150,17 +200,3 @@ def _control_row(model: OrbitModel, x: NDArray, t_start: float, burn: Manoeuvre)
     tau = burn.t - t_start
     pre_burn = TwoBodyOrbit(x, model.mu).propagate(tau)
     return np.append(_dv_eci(burn, pre_burn), tau)
-
-
-def _noise_free_step(model: OrbitModel, x: NDArray, t_start: float, burns: list[Manoeuvre]) -> NDArray:
-    """``x`` at ``t_start`` stepped by ``model.dt`` through ``burns`` (in this step, in time order)."""
-    if len(burns) <= 1:
-        return model.f(x, _control_row(model, x, t_start, burns[0]) if burns else None)
-    # Several burns in one step: split it at each (the filter's control model takes one burn per step).
-    elapsed = 0.0
-    for burn in burns:
-        tau = burn.t - t_start
-        x = TwoBodyOrbit(x, model.mu).propagate(tau - elapsed)
-        x[3:] += _dv_eci(burn, x)
-        elapsed = tau
-    return TwoBodyOrbit(x, model.mu).propagate(model.dt - elapsed) if elapsed < model.dt else x

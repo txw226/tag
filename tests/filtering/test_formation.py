@@ -2,14 +2,24 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
-from tag.filtering.sims.formation import simulate
-from tag.propagation import EARTH_MU, Ephemeris, Manoeuvre, Satellite, TwoBodyOrbit, keplerian_to_cartesian
+from tag.filtering.sims.formation import make_filter, simulate
+from tag.propagation import (
+    EARTH_MU,
+    Ephemeris,
+    Manoeuvre,
+    Satellite,
+    TwoBodyOrbit,
+    keplerian_to_cartesian,
+    vector_from_ric,
+)
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 DT = 10.0  # s
 ACCEL_STD = 1e-6  # km/s^2 (1 mm/s^2)
 POS_STD = 0.01  # km (10 m)
+VEL_STD = 0.01  # km/s, initial velocity uncertainty
 
 CHIEF, DEPUTY = Satellite("chief"), Satellite("deputy")
 # LEO, slightly eccentric and inclined: [a, e, i, raan, argp, M] (km, rad).
@@ -43,7 +53,7 @@ def test_noise_free_truth_equals_the_manoeuvre_aware_ephemeris():
         Manoeuvre(0.0, [0.0, 2e-4, 0.0], frame="ric"),  # at time zero: row 0 is post-burn
         Manoeuvre(1234.5, [1e-4, -2e-4, 3e-4]),  # between grid points
         Manoeuvre(2000.0, [5e-4, 0.0, -1e-4], frame="ric"),  # on a grid time
-        Manoeuvre(2003.0, [0.0, 1e-4, 0.0], frame="ric"),  # a second burn in the same step
+        Manoeuvre(2003.0, [0.0, 1e-4, 0.0], frame="ric"),  # just after it, in the next step
     ]
     run = simulate(EPOCH, {CHIEF: LEO}, DT, 3000.0, 0.0, 0.0, np.random.default_rng(0), manoeuvres={CHIEF: burns})
     expected = Ephemeris.from_two_body_orbit(TwoBodyOrbit(LEO), EPOCH, run.t, burns)
@@ -133,11 +143,17 @@ def test_fixes_are_nan_off_rate_and_masking_does_not_shift_the_rng_stream():
     assert 0.5 * POS_STD < err.std() < 1.5 * POS_STD
 
 
-def test_golden_values_pin_a_short_fixed_seed_run():
+def golden_run():
     burns = {CHIEF: [Manoeuvre(25.0, [0.0, 1e-3, 0.0], frame="ric")]}
-    run = simulate(
+    return simulate(
         EPOCH, {CHIEF: LEO, DEPUTY: LEO_2}, DT, 60.0, ACCEL_STD, POS_STD, np.random.default_rng(42), manoeuvres=burns
     )
+
+
+# Golden values answer "did the output change?", not "is it right?": after an intended change to the sim or filter
+# numerics (or a NumPy upgrade that changes Generator streams), regenerate them and say why in the commit.
+def test_golden_values_pin_a_short_fixed_seed_run():
+    run = golden_run()
     golden = {
         CHIEF: (
             [
@@ -165,3 +181,120 @@ def test_golden_values_pin_a_short_fixed_seed_run():
     for sat, (state, fix) in golden.items():
         np.testing.assert_allclose(run.truth[sat].eci_states[-1], state, rtol=1e-12)
         np.testing.assert_allclose(run.measurements[sat][-1], fix, rtol=1e-12)
+    controls = run.controls[CHIEF]
+    assert np.isnan(np.delete(controls, 2, axis=0)).all()
+    np.testing.assert_allclose(
+        controls[2], [-9.608650043115446e-04, -2.758117243618529e-04, 2.581348860415543e-05, 5.0], rtol=1e-12
+    )
+
+
+def test_golden_ekf_with_the_manoeuvre_known():
+    run = golden_run()
+    ekf = make_filter(run, CHIEF, velocity_guess=LEO[3:] + [0.005, -0.005, 0.0], velocity_std=VEL_STD)
+    res = ekf.filter(run.measurements[CHIEF][1:], us=run.controls[CHIEF])
+    np.testing.assert_allclose(
+        res.x_post[-1],
+        [
+            -1294.0080417511067,
+            4034.013965982846,
+            5344.815347125573,
+            -7.3333402504463185,
+            -2.273672587140328,
+            -5.946105884968733e-03,
+        ],
+        rtol=1e-9,
+    )
+    np.testing.assert_allclose(
+        np.diag(res.P_post[-1]),
+        [
+            4.641958202289535e-05,
+            4.643101852572494e-05,
+            4.6440032867047736e-05,
+            3.588539322911617e-08,
+            3.5913774822536126e-08,
+            3.593737669830084e-08,
+        ],
+        rtol=1e-9,
+    )
+    np.testing.assert_allclose(res.P_post[-1][0, 3], 1.0715567188871657e-06, rtol=1e-9)
+
+
+def test_controls_line_up_with_the_burns_and_are_nan_elsewhere():
+    mid, on_grid = Manoeuvre(1234.5, [1e-4, -2e-4, 3e-4]), Manoeuvre(2000.0, [5e-4, 0.0, -1e-4], frame="ric")
+    burns = {CHIEF: [Manoeuvre(0.0, [0.0, 2e-4, 0.0], frame="ric"), mid, on_grid]}
+    run = simulate(
+        EPOCH, {CHIEF: LEO, DEPUTY: LEO_2}, DT, 3000.0, ACCEL_STD, POS_STD, np.random.default_rng(4), manoeuvres=burns
+    )
+    controls = run.controls[CHIEF]
+    assert controls.shape == (len(run.t) - 1, 4)
+    assert np.isnan(run.controls[DEPUTY]).all() and run.controls[DEPUTY].shape == controls.shape
+    # Row k - 1 is the step k-1 -> k; the burn at time zero is in truth row 0, not in the controls.
+    rows = {123: (mid, 4.5), 199: (on_grid, DT)}
+    assert np.flatnonzero(~np.isnan(controls).all(axis=1)).tolist() == sorted(rows)
+    assert not np.isnan(controls[sorted(rows)]).any()
+    states = run.truth[CHIEF].eci_states
+    for row, (burn, tau) in rows.items():
+        assert controls[row, 3] == tau
+        pre_burn = TwoBodyOrbit(states[row]).propagate(tau)  # the true pre-burn state
+        expected = burn.dv if burn.frame == "eci" else vector_from_ric(pre_burn, burn.dv)
+        np.testing.assert_allclose(controls[row, :3], expected, rtol=0, atol=1e-15)
+
+
+def test_two_burns_of_one_satellite_in_one_step_are_rejected():
+    burns = {CHIEF: [Manoeuvre(2001.0, [1e-4, 0, 0]), Manoeuvre(2003.0, [1e-4, 0, 0])]}
+    with pytest.raises(ValueError, match="same filter step"):
+        simulate(EPOCH, {CHIEF: LEO}, DT, 3000.0, 0.0, 0.0, np.random.default_rng(0), burns)
+
+
+def test_make_filter_starts_at_the_satellites_first_fix_and_rejects_non_elliptic_posteriors():
+    run = simulate(EPOCH, {CHIEF: LEO, DEPUTY: LEO_2}, DT, 100.0, ACCEL_STD, POS_STD, np.random.default_rng(6))
+    ekf = make_filter(run, DEPUTY, velocity_guess=LEO_2[3:], velocity_std=0.01, max_consecutive_unabsorbed=3)
+    np.testing.assert_array_equal(ekf.x, np.concatenate([run.measurements[DEPUTY][0], LEO_2[3:]]))
+    np.testing.assert_array_equal(np.diag(ekf.P), [POS_STD**2] * 3 + [0.01**2] * 3)
+    assert ekf.max_consecutive_unabsorbed == 3
+    zs = run.measurements[DEPUTY][1:].copy()
+    zs[4] *= 1000.0  # metres instead of km: would leave a hyperbolic posterior
+    res = ekf.filter(zs)
+    np.testing.assert_array_equal(np.flatnonzero(res.rejected), [4])
+
+
+# --- NEES with the manoeuvre known or unmodelled -----------------------------------------------
+
+NEES_T_MAX = 1200.0  # s
+NEES_BURN = Manoeuvre(605.0, [2e-4, 1e-3, -5e-4], frame="ric")  # ~1.1 m/s, mid-step
+NEES_BURN_STEP = 60  # the filter step (row of measurements[1:]) holding the burn: 600 s -> 610 s
+
+
+def nees_runs(known: bool, runs: int = 30, seed: int = 7) -> NDArray:
+    """NEES (runs, steps) of the chief's EKF with its burn known (``us=run.controls``) or unmodelled; ≈ 6 when
+    consistent. The true initial velocity is the nominal LEO's plus VEL_STD noise; the filter starts at the nominal."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(runs):
+        x0 = LEO.copy()
+        x0[3:] += VEL_STD * rng.standard_normal(3)
+        run = simulate(EPOCH, {CHIEF: x0}, DT, NEES_T_MAX, ACCEL_STD, POS_STD, rng, manoeuvres={CHIEF: [NEES_BURN]})
+        ekf = make_filter(run, CHIEF, velocity_guess=LEO[3:], velocity_std=VEL_STD)
+        res = ekf.filter(run.measurements[CHIEF][1:], us=run.controls[CHIEF] if known else None)
+        err = res.x_post - run.truth[CHIEF].eci_states[1:]
+        out.append(np.einsum("ki,kij,kj->k", err, np.linalg.inv(res.P_post), err))
+    return np.array(out)
+
+
+# Bounds from a 20-seed sweep (seeds 0-19): with the burn known, NEES pooled over the whole run gave 5.72-6.29 and
+# over the steps from the burn on 5.77-6.30; unmodelled, before the burn 5.54-6.40 and from the burn on 212-221.
+NEES_BOUNDS = (5.45, 6.6)
+
+
+def test_nees_is_consistent_through_a_known_burn():
+    nees = nees_runs(known=True)
+    lo, hi = NEES_BOUNDS
+    assert lo < nees.mean() < hi
+    assert lo < nees[:, NEES_BURN_STEP:].mean() < hi
+
+
+def test_nees_after_an_unmodelled_burn_is_above_the_upper_bound():
+    nees = nees_runs(known=False)
+    lo, hi = NEES_BOUNDS
+    assert lo < nees[:, :NEES_BURN_STEP].mean() < hi  # the same filter, consistent until the burn
+    assert nees[:, NEES_BURN_STEP:].mean() > hi
