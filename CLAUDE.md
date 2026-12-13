@@ -24,6 +24,7 @@ uv run python examples/filtering/tuning_sweep.py         # tutorial: sweep Q / R
 uv run python examples/filtering/pitfalls.py             # tutorial: bad P0, dropout, outliers, sensor bias vs the metrics
 uv run python examples/propagation/two_body_day.py       # TwoBodyOrbit: LEO, Molniya, GEO over a day; conservation errors, ns/call and batched ns/point
 uv run python examples/formation_viz.py                  # tag.viz ECI + RIC pages (examples/out/) from the formation sim: chief burns, its virtual chief is the RIC chief, EKF-tracked deputy with its bubble, deputy→chief stats (--sigma S, --seed N, --no-show)
+uv run python examples/manoeuvre_planning.py             # planners: intercept, rendezvous, closing-speed intercept to one RIC point in the formation sim; Δv budgets, arrival misses, RIC page (examples/out/; --seed N, --no-show)
 uv add <pkg>   /   uv add --dev <pkg>      # add a dependency (keeps uv.lock in sync; don't hand-edit)
 uv run ruff check --fix && uv run ruff format   # lint + format (config in pyproject.toml, line length 120)
 git ls-files -z '*.cpp' '*.hpp' | xargs -0 uv run clang-format -i   # format C++ (.clang-format: LLVM style, column limit 120)
