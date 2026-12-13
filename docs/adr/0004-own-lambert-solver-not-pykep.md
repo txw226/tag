@@ -1,0 +1,8 @@
+# Our own Lambert solver in C++, not pykep
+
+The Lambert solver is our own C++ implementation of Izzo's 2015 algorithm in `tag_core`, rather than a dependency on pykep, whose `lambert_problem` is the paper author's own implementation. There are four reasons. pykep has no wheels for Python 3.14, which tag is pinned to. It pulls in scipy, matplotlib, pygmo, spiceypy and heyoka for a solver of a few hundred lines. The C++ planners couldn't call it without linking its C++ core and that core's dependencies into `tag_core`, and calling it through Python costs more in binding overhead than the solve itself. Finally, its API contradicts ours: it solves every revolution count up to a maximum, where ours solves only the requested one; its prograde is measured against the ECI z-axis; and it doesn't raise our errors. pykep is still used as an independent cross-check: golden values produced once with it (under Python 3.13) are stored in the tests, with no dependency on it.
+
+## Consequences
+
+- **Prograde** is measured against a reference normal the caller passes (the planners pass the departing satellite's angular momentum r × v), not the ECI z-axis as in pykep and Izzo's paper. This keeps polar orbits well defined, and gives the plane at 0°/180°/360° transfer angles. Don't "fix" it to match pykep: passing (0, 0, 1) as the normal reproduces pykep's convention, which is how the golden values are compared.
+- Only the requested arc is solved: a revolution count, a branch (short-period or long-period) when the count is one or more, and a direction. A count whose minimum time of flight exceeds the one asked for raises `LambertError`, naming that minimum.

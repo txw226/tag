@@ -6,6 +6,7 @@ import numpy
 import numpy.typing
 
 class HyperbolicOrbitError(ValueError): ...
+class LambertError(ValueError): ...
 
 EARTH_MU: float = 398600.4418
 
@@ -125,6 +126,46 @@ def eccentric_anomaly(mean_anomaly: float, e: float) -> float:
     Solve Kepler's equation E - e sin E = M for the eccentric anomaly E (radians).
 
     E is in the same revolution as M. Raises ValueError unless 0 <= e < 1 and M is finite.
+    """
+
+def solve_lambert(
+    r1: numpy.typing.ArrayLike,
+    r2: numpy.typing.ArrayLike,
+    tof: float,
+    normal: numpy.typing.ArrayLike,
+    mu: float = EARTH_MU,
+    *,
+    revs: int = 0,
+    branch: Literal["short_period", "long_period"] | None = None,
+    retrograde: bool = False,
+) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]:
+    """
+    The velocities (v1, v2), each shape (3,), at both ends of the Lambert arc from r1 to r2 in tof.
+
+    Izzo's (2015) algorithm. The arc is prograde (angular momentum along ``normal``) unless
+    ``retrograde``. When r1 and r2 are collinear (transfer angle 0, 180 or 360 deg, sine below 1e-12),
+    the arc's plane contains r1 and the part of ``normal`` perpendicular to it (r1 and r2 pointing the
+    same way give a radial arc). Hyperbolic arcs are returned too. Propagating (r1, v1) for tof reaches
+    r2 to about 1e-10 of |r2| or better.
+
+    ``revs`` is the number of complete revolutions. For revs >= 1, ``branch`` is required: 'short_period'
+    (the arc on the smaller orbit) or 'long_period' (the larger one); the two merge at the minimum time
+    of flight for revs, and a tof below it raises LambertError stating that minimum. Only the requested
+    arc is solved. Units are those of ``mu`` (default EARTH_MU: km, km/s, s). Raises LambertError if the
+    iteration doesn't converge, ValueError for invalid input.
+    """
+
+def _solve_lambert_capped(
+    r1: numpy.typing.ArrayLike,
+    r2: numpy.typing.ArrayLike,
+    tof: float,
+    normal: numpy.typing.ArrayLike,
+    max_iterations: int,
+) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]:
+    """
+    Internal test hook: solve_lambert (zero revolutions, prograde, EARTH_MU) with a lower iteration cap.
+
+    Not public API; tests use it to hit the cap deterministically.
     """
 
 def propagate_many(

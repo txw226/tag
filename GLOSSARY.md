@@ -103,6 +103,40 @@ _Avoid_: RSW, LVLH, Hill frame, RTN (same or similar frames under other names or
 A satellite's position and velocity relative to the chief as seen from the rotating RIC frame: the velocity is the rate of change of the RIC position, not the relative ECI velocity merely rotated into RIC axes. A satellite on a circular chief's orbit, offset only in phase, has a constant RIC position and zero RIC velocity.
 _Avoid_: Relative state (ambiguous about the velocity), LVLH state
 
+### Manoeuvre planning
+
+**Lambert arc**:
+The two-body conic that carries a satellite from one position to another in a given time of flight.
+_Avoid_: Transfer on its own (say Lambert arc or transfer arc), trajectory
+
+**Revolution count**:
+The number of complete revolutions a Lambert arc makes around the Earth before reaching its end point.
+_Avoid_: Multi-rev count, N on its own in prose
+
+**Branch**:
+Which of the two Lambert arcs with the same revolution count and direction: the short-period branch lies on the tighter, smaller orbit, the long-period branch on the wider one. Only arcs of one or more revolutions have branches.
+_Avoid_: Left/right branch, short way/long way (those choose the transfer angle, i.e. the direction)
+
+**Prograde**:
+Of a Lambert arc: travelling around the Earth in the same sense as the departing satellite's own orbit. Retrograde is the opposite sense.
+_Avoid_: Prograde as "eastward" or "inclination below 90°" (the ECI meaning, which is undefined for polar orbits)
+
+**Intercept**:
+A plan of one manoeuvre that puts the satellite at a target position at a given time, whatever its velocity on arrival.
+_Avoid_: Transfer (the arc, not the plan)
+
+**Rendezvous**:
+A plan of two manoeuvres, one at departure and one on arrival, that puts the satellite at a target position with a target velocity at a given time.
+_Avoid_: Docking, station-keeping
+
+**Closing-speed intercept**:
+A plan of two manoeuvres that puts the satellite at a target position at a given time, the second changing only its closing speed there, to a target value.
+_Avoid_: Intercept on its own (that is the one-manoeuvre plan)
+
+**Closing speed**:
+The magnitude of a satellite's RIC velocity: its speed relative to the chief as seen from the rotating RIC frame.
+_Avoid_: Range rate (the rate of change of the distance to the chief, which differs unless the motion is straight toward or away from it)
+
 ### Observation geometry
 
 **Calendar epoch**:
