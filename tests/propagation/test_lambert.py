@@ -1,10 +1,13 @@
+import re
+
 import numpy as np
 import pytest
 
-from tag.propagation import LambertError, TwoBodyOrbit, keplerian_to_cartesian, solve_lambert
+from tag.propagation import LambertBranch, LambertError, TwoBodyOrbit, keplerian_to_cartesian, solve_lambert
 from tag.propagation._propagation import _solve_lambert_capped
 
 Z = np.array([0.0, 0.0, 1.0])
+BRANCHES: tuple[LambertBranch, ...] = ("short_period", "long_period")
 
 
 def assert_lands_on(r1: np.ndarray, v1: np.ndarray, r2: np.ndarray, v2: np.ndarray, tof: float) -> None:
@@ -107,6 +110,153 @@ def test_matches_pykep(
     v1, v2 = solve_lambert(r1, r2, tof, Z, retrograde=retrograde)
     np.testing.assert_allclose(v1, v1_golden, rtol=0, atol=1e-11 * np.linalg.norm(v1_golden))
     np.testing.assert_allclose(v2, v2_golden, rtol=0, atol=1e-11 * np.linalg.norm(v2_golden))
+
+
+# Multi-revolution goldens from the same goldens.py run, with multi_revs=Nmax: pykep's index 2N - 1 is its
+# "left" solution (x below the minimum-time x), here short_period, and 2N its "right" one, long_period;
+# test_short_period_branch_is_the_smaller_orbit checks the mapping rather than trusting it.
+LEO_MULTI = ([7000.0, 0.0, 0.0], [0.0, 7100.0, 500.0], 30000.0)
+GEO_MULTI = ([42164.0, 0.0, 0.0], [-30000.0, 29000.0, 2000.0], 3.5 * 86400.0)
+PYKEP_MULTI_REV_GOLDENS = {
+    "leo_N1_short": (
+        *LEO_MULTI, False, 1, "short_period",
+        [7.968150135111452, 4.558039058455733, 0.32098866608843185],
+        [-4.493841325238046, -7.8731652817331375, -0.5544482592769815],
+    ),
+    "leo_N1_long": (
+        *LEO_MULTI, False, 1, "long_period",
+        [-2.9485120134594087, 9.23157409321602, 0.650110851634931],
+        [-9.101551922889033, 3.0937351554487074, 0.21786867291892303],
+    ),
+    "leo_N5_short": (
+        *LEO_MULTI, False, 5, "short_period",
+        [4.678152782464426, 5.58001863028865, 0.3929590584710317],
+        [-5.501426818594444, -4.5744125070307255, -0.3221417258472342],
+    ),
+    "leo_N5_long": (
+        *LEO_MULTI, False, 5, "long_period",
+        [0.2484878913468639, 7.465396371280835, 0.525732138822594],
+        [-7.360249943516316, -0.12454421703166577, -0.008770719509272237],
+    ),
+    "leo_retrograde_N2_short": (
+        *LEO_MULTI, True, 2, "short_period",
+        [1.6724018106401228, -8.485754710905887, -0.5975883599229498],
+        [8.366237038921298, -1.8084564791524533, -0.1273560900811587],
+    ),
+    "leo_retrograde_N2_long": (
+        *LEO_MULTI, True, 2, "long_period",
+        [-7.842117604487575, -4.592104648579983, -0.32338765130844943],
+        [4.527427118318292, 7.746881342026064, 0.5455550240863425],
+    ),
+    "geo_N3_short": (
+        *GEO_MULTI, False, 3, "short_period",
+        [1.0502555227444885, 2.855304541981984, 0.19691755461944718],
+        [-1.2482408204676543, -2.80640256381888, -0.19354500440130204],
+    ),
+    "geo_N3_long": (
+        *GEO_MULTI, False, 3, "long_period",
+        [-0.25327472965746795, 3.1103774684589034, 0.21450879092820024],
+        [-2.363278134406387, -2.087029656077199, -0.14393307972946204],
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("r1", "r2", "tof", "retrograde", "revs", "branch", "v1_golden", "v2_golden"),
+    PYKEP_MULTI_REV_GOLDENS.values(),
+    ids=PYKEP_MULTI_REV_GOLDENS.keys(),
+)
+def test_matches_pykep_multi_revolution(
+    r1: list[float],
+    r2: list[float],
+    tof: float,
+    retrograde: bool,
+    revs: int,
+    branch: LambertBranch,
+    v1_golden: list[float],
+    v2_golden: list[float],
+) -> None:
+    v1, v2 = solve_lambert(r1, r2, tof, Z, revs=revs, branch=branch, retrograde=retrograde)
+    # pykep stops on |dx| < 1e-8 for multi-revolution arcs, so its digits beyond ~1e-9 aren't converged.
+    np.testing.assert_allclose(v1, v1_golden, rtol=0, atol=1e-9 * np.linalg.norm(v1_golden))
+    np.testing.assert_allclose(v2, v2_golden, rtol=0, atol=1e-9 * np.linalg.norm(v2_golden))
+
+
+# Orbits [a, e, i, raan, argp, mean anomaly at departure] for multi-revolution arcs; retrograde flips the
+# inclination to pi - i and asks for a retrograde arc about +z.
+MULTI_REV_ORBITS = {
+    "leo": [6878.0, 0.01, 0.9, 0.3, 1.0, 0.5],
+    "geo": [42164.17, 1e-4, 0.0, 0.0, 0.0, 0.0],
+    "molniya": [26600.0, 0.74, 1.107, 4.0, 4.71, 3.0],
+}
+
+
+@pytest.mark.parametrize("retrograde", [False, True])
+@pytest.mark.parametrize("revs", [1, 3, 10])
+@pytest.mark.parametrize("elements", MULTI_REV_ORBITS.values(), ids=MULTI_REV_ORBITS.keys())
+def test_both_branches_land_on_target_and_one_is_the_orbit(elements: list[float], revs: int, retrograde: bool) -> None:
+    elements = [elements[0], elements[1], np.pi - elements[2] if retrograde else elements[2], *elements[3:]]
+    rv1 = keplerian_to_cartesian(elements)
+    orbit = TwoBodyOrbit(rv1)
+    tof = (revs + 0.4) * orbit.period
+    r1, r2 = rv1[:3], orbit.propagate(tof)[:3]
+    arcs = {b: solve_lambert(r1, r2, tof, Z, revs=revs, branch=b, retrograde=retrograde) for b in BRANCHES}
+    for v1, v2 in arcs.values():
+        assert_lands_on(r1, v1, r2, v2, tof)
+        assert np.sign(np.cross(r1, v1)[2]) == (-1.0 if retrograde else 1.0)
+    misses = [np.linalg.norm(v1 - rv1[3:]) for v1, _ in arcs.values()]
+    assert min(misses) <= 1e-9 * np.linalg.norm(rv1[3:])
+
+
+def minimum_tof(r1: list[float], r2: list[float], revs: int, retrograde: bool) -> float:
+    """The minimum time of flight for revs, read from the LambertError of a too-short request."""
+    with pytest.raises(LambertError, match=rf"N = {revs} needs tof ≥ \S+ s, got 1 s") as raised:
+        solve_lambert(r1, r2, 1.0, Z, revs=revs, branch="short_period", retrograde=retrograde)
+    return float(re.findall(r"≥ (\S+) s", str(raised.value))[0])
+
+
+MERGE_GEOMETRIES = {
+    "leo_150deg": ([7000.0, 0.0, 0.0], [-3000.0, 6800.0, 500.0]),
+    # Prograde ~360 deg (lambda near -1), where T(x) isn't convex at x = 0.
+    "geo_359.99deg": ([42164.0, 0.0, 0.0], [42163.0, -7.0, 50.0]),
+}
+
+
+@pytest.mark.parametrize("retrograde", [False, True])  # lambda > 0 and lambda < 0
+@pytest.mark.parametrize("revs", [1, 4, 10])
+@pytest.mark.parametrize(("r1", "r2"), MERGE_GEOMETRIES.values(), ids=MERGE_GEOMETRIES.keys())
+def test_branches_merge_at_the_minimum_time_of_flight(
+    r1: list[float], r2: list[float], revs: int, retrograde: bool
+) -> None:
+    t_min = minimum_tof(r1, r2, revs, retrograde)
+    for branch in BRANCHES:
+        with pytest.raises(LambertError, match=re.escape(f"needs tof ≥ {t_min} s")):
+            solve_lambert(r1, r2, t_min * (1 - 1e-12), Z, revs=revs, branch=branch, retrograde=retrograde)
+    gaps = []
+    for above in [1e-2, 1e-6, 1e-10, 1e-14]:  # down to rounding of tof
+        tof = t_min * (1 + above)
+        arcs = [solve_lambert(r1, r2, tof, Z, revs=revs, branch=b, retrograde=retrograde) for b in BRANCHES]
+        for v1, v2 in arcs:
+            assert_lands_on(np.array(r1), v1, np.array(r2), v2, tof)
+        gaps.append(np.linalg.norm(arcs[0][0] - arcs[1][0]) / np.linalg.norm(arcs[0][0]))
+    # The branches part like sqrt(tof - t_min), so each 1e-4 closer shrinks the gap ~100x.
+    assert gaps[1] < 0.03 * gaps[0] and gaps[2] < 0.03 * gaps[1] and gaps[3] < 1e-5
+
+
+@pytest.mark.parametrize("retrograde", [False, True])
+def test_short_period_branch_is_the_smaller_orbit(retrograde: bool) -> None:
+    r1, r2 = np.array([7000.0, 0.0, 0.0]), np.array([-3000.0, 6800.0, 500.0])
+    for revs in (1, 5):
+        t_min = minimum_tof(list(r1), list(r2), revs, retrograde)
+        for tof in t_min * np.array([1.001, 1.1, 2.0, 10.0]):
+            (short, _), (long, _) = (
+                solve_lambert(r1, r2, tof, Z, revs=revs, branch=b, retrograde=retrograde) for b in BRANCHES
+            )
+            assert semi_major_axis(r1, short) < semi_major_axis(r1, long)
+
+
+def semi_major_axis(r: np.ndarray, v: np.ndarray) -> float:
+    return float(1.0 / (2.0 / np.linalg.norm(r) - v @ v / 398600.4418))
 
 
 MU = 398600.4418
@@ -224,7 +374,12 @@ INVALID = {
         "normal must not be parallel",
     ),
     "negative revs": ({"revs": -1}, "revs must be >= 0"),
-    "revs above 0": ({"revs": 1, "branch": "short_period"}, "revs = 1 is not supported"),
+    "revs 1 without branch": ({"revs": 1}, "branch must be 'short_period' or 'long_period' when revs = 1"),
+    "multi-revolution between same-direction points": (
+        {"r2": [7100.0, 0.0, 0.0], "revs": 1, "branch": "short_period"},
+        "point the same way",
+    ),
+    "unknown branch": ({"revs": 2, "branch": "left"}, "branch must be 'short_period' or 'long_period'"),
     "branch with revs 0": ({"branch": "long_period"}, "branch must be None when revs = 0"),
 }
 

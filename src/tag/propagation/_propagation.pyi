@@ -148,9 +148,11 @@ def solve_lambert(
     same way give a radial arc). Hyperbolic arcs are returned too. Propagating (r1, v1) for tof reaches
     r2 to about 1e-10 of |r2| or better.
 
-    ``revs`` (complete revolutions) and ``branch`` ('short_period' or 'long_period', for revs >= 1)
-    accept only revs = 0 and branch = None for now. Units are those of ``mu`` (default EARTH_MU: km,
-    km/s, s). Raises LambertError if the iteration doesn't converge, ValueError for invalid input.
+    ``revs`` is the number of complete revolutions. For revs >= 1, ``branch`` is required: 'short_period'
+    (the arc on the smaller orbit) or 'long_period' (the larger one); the two merge at the minimum time
+    of flight for revs, and a tof below it raises LambertError stating that minimum. Only the requested
+    arc is solved. Units are those of ``mu`` (default EARTH_MU: km, km/s, s). Raises LambertError if the
+    iteration doesn't converge, ValueError for invalid input.
     """
 
 def _solve_lambert_capped(

@@ -292,12 +292,13 @@ void require_lambert_input(const tp::Vec3 &r1, const tp::Vec3 &r2, double tof, c
   if (revs < 0) {
     throw nb::value_error(std::format("revs must be >= 0, got {}", revs).c_str());
   }
-  if (revs > 0) {
-    throw nb::value_error(
-        std::format("revs = {} is not supported yet: only zero-revolution arcs (revs = 0) are", revs).c_str());
-  }
-  if (branch) {
+  if (revs == 0 && branch) {
     throw nb::value_error(std::format("branch must be None when revs = 0, got '{}'", *branch).c_str());
+  }
+  if (revs > 0 && !(branch == "short_period" || branch == "long_period")) {
+    throw nb::value_error(std::format("branch must be 'short_period' or 'long_period' when revs = {}, got {}", revs,
+                                      branch ? std::format("'{}'", *branch) : std::string("None"))
+                              .c_str());
   }
   if (r1 == r2) {
     throw nb::value_error("r1 and r2 must differ");
@@ -305,14 +306,25 @@ void require_lambert_input(const tp::Vec3 &r1, const tp::Vec3 &r2, double tof, c
   if (tp::lambert_collinear(r1, r2) && tp::lambert_collinear(r1, normal)) {
     throw nb::value_error("normal must not be parallel to r1 when r1 and r2 are collinear: it sets the arc's plane");
   }
+  if (revs > 0 && tp::lambert_collinear(r1, r2) && tp::dot(r1, r2) > 0.0) {
+    throw nb::value_error(std::format("r1 and r2 point the same way (transfer angle 0 or 360 deg): no arc of revs = {} "
+                                      "joins them, only the radial zero-revolution arc",
+                                      revs)
+                              .c_str());
+  }
 }
 
 // solve_lambert with validated input: (v1, v2), or LambertError when the iteration doesn't converge.
 nb::tuple checked_lambert(const tp::Vec3 &r1, const tp::Vec3 &r2, double tof, const tp::Vec3 &normal, double mu,
                           int revs, const std::optional<std::string> &branch, bool retrograde, int max_iterations) {
   require_lambert_input(r1, r2, tof, normal, mu, revs, branch);
+  const tp::LambertBranch lambert_branch =
+      branch == "long_period" ? tp::LambertBranch::long_period : tp::LambertBranch::short_period;
   const tp::LambertSolution arc =
-      tp::solve_lambert(r1, r2, tof, normal, mu, retrograde, revs, tp::LambertBranch::short_period, max_iterations);
+      tp::solve_lambert(r1, r2, tof, normal, mu, retrograde, revs, lambert_branch, max_iterations);
+  if (arc.status == tp::LambertStatus::tof_below_minimum) {
+    throw LambertError(std::format("N = {} needs tof ≥ {} s, got {} s", revs, arc.min_tof, tof));
+  }
   if (arc.status != tp::LambertStatus::converged) {
     throw LambertError(std::format("Lambert solve did not converge: |dx| > {} after {} iterations",
                                    tp::lambert_x_tolerance, arc.iterations));
@@ -501,9 +513,11 @@ NB_MODULE(_propagation, m) {
       "the arc's plane contains r1 and the part of ``normal`` perpendicular to it (r1 and r2 pointing the\n"
       "same way give a radial arc). Hyperbolic arcs are returned too. Propagating (r1, v1) for tof reaches\n"
       "r2 to about 1e-10 of |r2| or better.\n\n"
-      "``revs`` (complete revolutions) and ``branch`` ('short_period' or 'long_period', for revs >= 1)\n"
-      "accept only revs = 0 and branch = None for now. Units are those of ``mu`` (default EARTH_MU: km,\n"
-      "km/s, s). Raises LambertError if the iteration doesn't converge, ValueError for invalid input.");
+      "``revs`` is the number of complete revolutions. For revs >= 1, ``branch`` is required: 'short_period'\n"
+      "(the arc on the smaller orbit) or 'long_period' (the larger one); the two merge at the minimum time\n"
+      "of flight for revs, and a tof below it raises LambertError stating that minimum. Only the requested\n"
+      "arc is solved. Units are those of ``mu`` (default EARTH_MU: km, km/s, s). Raises LambertError if the\n"
+      "iteration doesn't converge, ValueError for invalid input.");
 
   m.def(
       "_solve_lambert_capped",

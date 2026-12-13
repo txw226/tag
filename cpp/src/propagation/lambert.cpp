@@ -26,6 +26,7 @@ struct Geometry {
   double lambda;
   double one_minus_lambda2; // 1 - lambda^2 = c / s, kept exact rather than recomputed from lambda
   double T;                 // nondimensional time of flight
+  double time_scale;        // T / tof = sqrt(2 mu / s^3)
   double r1_norm;
   double r2_norm;
   Vec3 ir1; // radial unit vectors
@@ -77,7 +78,8 @@ Geometry geometry(const Vec3 &r1, const Vec3 &r2, double tof, const Vec3 &normal
   g.one_minus_lambda2 = c / s;
   g.it1 = cross(ih, g.ir1);
   g.it2 = cross(ih, g.ir2);
-  g.T = std::sqrt(2.0 * mu / (s * s * s)) * tof;
+  g.time_scale = std::sqrt(2.0 * mu / (s * s * s));
+  g.T = g.time_scale * tof;
   g.gamma = std::sqrt(0.5 * mu * s);
   g.rho = (g.r1_norm - g.r2_norm) / c;
   g.sigma = 2.0 * std::sqrt(g.r1_norm * g.r2_norm) * sin_half / c;
@@ -175,20 +177,35 @@ double zero_revolution_guess(double T, double lambda, double one_minus_lambda2) 
   return std::pow(T / T00, std::numbers::ln2 / std::log(T1 / T00)) - 1.0;
 }
 
+// Which side of the minimum-time x an iteration must stay on: anywhere for zero revolutions, below it
+// (dT/dx < 0, short_period) or above it (dT/dx > 0, long_period) otherwise.
+enum class Side { any, below, above };
+
 // Householder iterations on T(x) = T from x. Returns the number of steps taken, or -1 if the cap was
-// hit (or a step went non-finite) before a step of at most lambert_x_tolerance.
-int householder(double T, double &x, const Geometry &g, int revs, int max_iterations) noexcept {
+// hit (or a step went non-finite) before converging: a step of at most lambert_x_tolerance, or T(x)
+// within lambert_t_tolerance of T. A step out of the domain (x <= -1; also x >= 1 when revs >= 1), or
+// an iterate on the wrong side of the minimum, is replaced by one halfway to the side's domain edge and
+// never counts as converged.
+int householder(double T, double &x, const Geometry &g, int revs, Side side, int max_iterations) noexcept {
+  const double edge = side == Side::above ? 1.0 : -1.0;
   for (int iteration = 1; iteration <= max_iterations; ++iteration) {
     const double tof = time_of_flight(x, g.lambda, g.one_minus_lambda2, revs);
-    const auto [d1, d2, d3] = derivatives(x, tof, g.lambda, g.one_minus_lambda2);
     const double delta = tof - T;
+    if (std::abs(delta) <= lambert_t_tolerance * T) {
+      return iteration;
+    }
+    const auto [d1, d2, d3] = derivatives(x, tof, g.lambda, g.one_minus_lambda2);
+    if ((side == Side::below && !(d1 < 0.0)) || (side == Side::above && !(d1 > 0.0))) {
+      x = 0.5 * (x + edge); // on the other branch's side (or d1 not finite)
+      continue;
+    }
     const double d1_2 = d1 * d1;
     double x_new = x - delta * (d1_2 - 0.5 * delta * d2) / (d1 * (d1_2 - delta * d2) + d3 * delta * delta / 6.0);
-    const bool overshot = x_new <= -1.0;
+    // T(x) is so steep near x = -1 (long arcs) and, with revolutions, near x = 1 that a step can
+    // overshoot out of the domain: go halfway to the side's boundary instead.
+    const bool overshot = x_new <= -1.0 || (revs > 0 && x_new >= 1.0);
     if (overshot) {
-      // T(x) is so steep near x = -1 (long arcs) that a step can overshoot out of the domain: go
-      // halfway to the boundary instead. Such a step is never the converged one.
-      x_new = 0.5 * (x - 1.0);
+      x_new = 0.5 * (x + edge);
     }
     if (!std::isfinite(x_new)) {
       return -1;
@@ -202,6 +219,38 @@ int householder(double T, double &x, const Geometry &g, int revs, int max_iterat
   return -1;
 }
 
+struct MinimumTime {
+  bool converged;
+  double x;  // where dT/dx = 0
+  double T;  // T(x), the minimum nondimensional time of flight for the revolution count
+  double d2; // d2T/dx2 there
+};
+
+// The minimum of T(x) for revs >= 1: Halley's method on dT/dx = 0, safeguarded by bisection. dT/dx = -2
+// at x = 0 and T -> infinity as x -> 1, so the minimum lies in (0, 1); T isn't convex there for lambda near
+// -1 (transfer angles near 360 deg), where unguarded Halley steps from x = 0 leave the domain.
+MinimumTime minimum_time(const Geometry &g, int revs) noexcept {
+  double lo = 0.0; // dT/dx < 0 here
+  double hi = 1.0; // dT/dx > 0 here
+  double x = 0.0;
+  double T = time_of_flight(x, g.lambda, g.one_minus_lambda2, revs);
+  for (int iteration = 0; iteration < lambert_minimum_time_max_iterations; ++iteration) {
+    const auto [d1, d2, d3] = derivatives(x, T, g.lambda, g.one_minus_lambda2);
+    (d1 < 0.0 ? lo : hi) = x;
+    double x_new = x - d1 * d2 / (d2 * d2 - 0.5 * d1 * d3);
+    if (!(x_new > lo && x_new < hi)) {
+      x_new = 0.5 * (lo + hi);
+    }
+    const double step = std::abs(x_new - x);
+    x = x_new;
+    T = time_of_flight(x, g.lambda, g.one_minus_lambda2, revs);
+    if (step <= lambert_x_tolerance) {
+      return {true, x, T, derivatives(x, T, g.lambda, g.one_minus_lambda2).d2};
+    }
+  }
+  return {false, x, T, 0.0};
+}
+
 } // namespace
 
 bool lambert_collinear(const Vec3 &r1, const Vec3 &r2) noexcept {
@@ -211,12 +260,39 @@ bool lambert_collinear(const Vec3 &r1, const Vec3 &r2) noexcept {
 }
 
 LambertSolution solve_lambert(const Vec3 &r1, const Vec3 &r2, double tof, const Vec3 &normal, double mu,
-                              bool retrograde, int revs, LambertBranch /*branch*/, int max_iterations) noexcept {
+                              bool retrograde, int revs, LambertBranch branch, int max_iterations) noexcept {
   const Geometry g = geometry(r1, r2, tof, normal, mu, retrograde);
-  double x = zero_revolution_guess(g.T, g.lambda, g.one_minus_lambda2);
-  const int iterations = householder(g.T, x, g, revs, max_iterations);
+  double x;
+  Side side = Side::any;
+  if (revs == 0) {
+    x = zero_revolution_guess(g.T, g.lambda, g.one_minus_lambda2);
+  } else {
+    const bool short_period = branch == LambertBranch::short_period;
+    side = short_period ? Side::below : Side::above;
+    const double T00 = std::acos(g.lambda) + g.lambda * std::sqrt(g.one_minus_lambda2);
+    if (g.T < T00 + revs * pi) {
+      // T(0) exceeds the request, so the minimum might too: find it, and start from the parabola fitted
+      // there, which also stays good as T approaches the minimum and both branches merge.
+      const MinimumTime minimum = minimum_time(g, revs);
+      if (!minimum.converged) {
+        return {{}, {}, LambertStatus::did_not_converge, lambert_minimum_time_max_iterations, 0.0};
+      }
+      if (g.T < minimum.T) {
+        return {{}, {}, LambertStatus::tof_below_minimum, 0, minimum.T / g.time_scale};
+      }
+      const double offset = std::sqrt(2.0 * (g.T - minimum.T) / minimum.d2);
+      x = short_period ? std::max(minimum.x - offset, 0.5 * (minimum.x - 1.0))
+                       : std::min(minimum.x + offset, 0.5 * (minimum.x + 1.0));
+    } else {
+      // Izzo's starters for the two branches (as in pykep).
+      const double k = short_period ? std::pow((revs * pi + pi) / (8.0 * g.T), 2.0 / 3.0)
+                                    : std::pow(8.0 * g.T / (revs * pi), 2.0 / 3.0);
+      x = (k - 1.0) / (k + 1.0);
+    }
+  }
+  const int iterations = householder(g.T, x, g, revs, side, max_iterations);
   if (iterations < 0) {
-    return {{}, {}, LambertStatus::did_not_converge, max_iterations};
+    return {{}, {}, LambertStatus::did_not_converge, max_iterations, 0.0};
   }
 
   // Terminal velocities (Izzo's Algorithm 1, step 4).
@@ -228,7 +304,7 @@ LambertSolution solve_lambert(const Vec3 &r1, const Vec3 &r2, double tof, const 
   const double vt = g.gamma * g.sigma * (y + g.lambda * x);
   const Vec3 v1 = add_scaled(scaled(g.ir1, vr1), g.it1, vt / g.r1_norm);
   const Vec3 v2 = add_scaled(scaled(g.ir2, vr2), g.it2, vt / g.r2_norm);
-  return {v1, v2, LambertStatus::converged, iterations};
+  return {v1, v2, LambertStatus::converged, iterations, 0.0};
 }
 
 } // namespace tag::propagation
