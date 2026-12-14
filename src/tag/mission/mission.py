@@ -2,7 +2,8 @@
 
 One tick, k -> k + 1, in fixed phases:
 
-1. execute: the world steps every satellite's truth to t_{k+1} (pending commanded manoeuvres: #76);
+1. execute: the world carries out the commanded manoeuvres in (t_k, t_{k+1}] at their exact times and steps every
+   satellite's truth to t_{k+1};
 2. measure: the sensors due at k + 1 measure the truth snapshot, and each measurement is buffered for its observer;
 3. flight software: each one due at k + 1 steps on its buffered measurements; outputs are held back;
 4. commit and record: the command lists go to the world and the recorder logs truth and reports (a referee
@@ -114,7 +115,8 @@ class Mission:
             raise RuntimeError(f"the mission ended at t = {self.clock.time(self.clock.n_ticks)} s")
         world = self.world
         # 1. execute
-        world.advance()
+        for satellite, commanded, executed in world.advance():
+            self.recorder.record_manoeuvre(satellite, commanded, executed)
         k, t = world.k, self.clock.time(world.k)
         # 2. measure
         for measurement in world.measure():

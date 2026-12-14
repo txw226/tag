@@ -17,7 +17,7 @@ from tag.filtering.kalman import UpdateOutcome
 from tag.mission._frozen import F64, read_only
 from tag.mission.boundary import FlightSoftwareOutput, UpdateRecord
 from tag.mission.clock import Clock
-from tag.propagation import Ephemeris, Satellite
+from tag.propagation import Ephemeris, Manoeuvre, Satellite
 
 __all__ = ["FilterLog", "MissionLog", "Recorder"]
 
@@ -47,15 +47,19 @@ class FilterLog:
 @dataclass(frozen=True, eq=False)
 class MissionLog:
     """A run on the log grid ``t`` (s from the calendar ``epoch``): ``truth`` per satellite and ``estimates`` per
-    (owner, target) as ephemerides (estimates with covariances, NaN rows between wakes), and ``filters`` per
-    (owner, target). Keys are in satellite order (pairs by owner, then target), whatever order flight software ran
-    in."""
+    (owner, target) as ephemerides (estimates with covariances, NaN rows between wakes), ``filters`` per
+    (owner, target), and per satellite the manoeuvres carried out, in time order and at their exact times (not on
+    the log grid): ``commanded`` as the world held them when they fired (ECI, pointed onboard) and ``executed`` as
+    the world applied them (equal to the commanded ones until execution errors arrive). A cancelled command is in
+    neither. Keys are in satellite order (pairs by owner, then target), whatever order flight software ran in."""
 
     epoch: datetime
     t: F64
     truth: dict[Satellite, Ephemeris]
     estimates: dict[Pair, Ephemeris]
     filters: dict[Pair, FilterLog]
+    commanded: dict[Satellite, tuple[Manoeuvre, ...]]
+    executed: dict[Satellite, tuple[Manoeuvre, ...]]
 
 
 class _FilterChannel:
@@ -77,6 +81,7 @@ class Recorder:
         self._truth = np.full((len(satellites), len(self._ks), 6), np.nan)
         self._filters: dict[Pair, _FilterChannel] = {}
         self._rows = 0  # log-grid rows reached
+        self._manoeuvres: dict[Satellite, list[tuple[Manoeuvre, Manoeuvre]]] = {sat: [] for sat in satellites}
 
     def _row(self, k: int) -> int | None:
         return k // self.log_ticks if k % self.log_ticks == 0 else None
@@ -87,6 +92,10 @@ class Recorder:
         if row is not None:
             self._truth[:, row] = states
             self._rows = max(self._rows, row + 1)
+
+    def record_manoeuvre(self, satellite: Satellite, commanded: Manoeuvre, executed: Manoeuvre) -> None:
+        """A manoeuvre the world carried out for ``satellite``: as commanded and as executed."""
+        self._manoeuvres[satellite].append((commanded, executed))
 
     def record_output(self, owner: Satellite, output: FlightSoftwareOutput) -> None:
         """``owner``'s report from one wake. Raises ``ValueError`` for an estimate off the log grid."""
@@ -126,4 +135,12 @@ class Recorder:
                 outcome=tuple(u.outcome for u in channel.updates),
                 nis=read_only([u.nis for u in channel.updates]),
             )
-        return MissionLog(epoch=epoch, t=t, truth=truth, estimates=estimates, filters=filters)
+        return MissionLog(
+            epoch=epoch,
+            t=t,
+            truth=truth,
+            estimates=estimates,
+            filters=filters,
+            commanded={sat: tuple(c for c, _ in pairs) for sat, pairs in self._manoeuvres.items()},
+            executed={sat: tuple(e for _, e in pairs) for sat, pairs in self._manoeuvres.items()},
+        )

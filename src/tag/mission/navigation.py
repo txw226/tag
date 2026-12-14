@@ -5,8 +5,9 @@ own assumed sensor models, looked up by sensor name. At each wake it takes the m
 order: it predicts to each new measurement time over that interval's own length (``Clock.interval``, so equal tick
 counts give equal intervals bit for bit), updates with every sample of that tick in the order given (the declared
 sensor order), then predicts on to the wake time if no measurement was there. Its estimate's time of validity is
-therefore the wake. It starts from the initial knowledge handed over at reset, or cold from its first position fix
-(:class:`ColdStart`).
+therefore the wake. Every predict is split at the target's known manoeuvres (its own commanded ones, for a flight
+software tracking itself), each applied at its exact time. It starts from the initial knowledge handed over at reset, or
+cold from its first position fix (:class:`ColdStart`).
 """
 
 from __future__ import annotations
@@ -16,14 +17,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 
 from tag.filtering.kalman import ExtendedKalmanFilter, UpdateOutcome
 from tag.filtering.kalman.extended import MeasurementModel
 from tag.filtering.models import OrbitModel, make_orbit_filter, make_orbit_filter_from
 from tag.mission.boundary import Estimate, InitialKnowledge, Measurement, UpdateRecord
 from tag.mission.clock import Clock
-from tag.propagation import Satellite
+from tag.propagation import Manoeuvre, Satellite
 
 __all__ = ["ColdStart", "OrbitTracker"]
 
@@ -59,6 +60,7 @@ class OrbitTracker:
         self.filter: ExtendedKalmanFilter | None = None
         self._k = 0  # tick of the filter's current estimate
         self._clock: Clock | None = None
+        self._burns: list[tuple[tuple[int, float], NDArray]] = []
 
     def reset(self, clock: Clock, knowledge: InitialKnowledge | None) -> None:
         """Start an episode. Raises ``ValueError`` without knowledge unless it starts cold."""
@@ -70,13 +72,17 @@ class OrbitTracker:
             self.filter = make_orbit_filter_from(self.model, knowledge.x, knowledge.P, self.max_consecutive_unabsorbed)
             self._k = knowledge.k
 
-    def process(self, measurements: Sequence[Measurement], k: int) -> tuple[Estimate | None, tuple[UpdateRecord, ...]]:
+    def process(
+        self, measurements: Sequence[Measurement], k: int, burns: Sequence[Manoeuvre] = ()
+    ) -> tuple[Estimate | None, tuple[UpdateRecord, ...]]:
         """Take the measurements of the target (others are ignored) up to wake tick ``k``, in the order given (time
-        order); the estimate at ``k`` (None before a cold start's first fix) and the updates made. Raises
-        ``ValueError`` for a measurement of the target by a sensor it has no model of."""
+        order); the estimate at ``k`` (None before a cold start's first fix) and the updates made. ``burns`` are the
+        target's known (commanded, ECI) manoeuvres: every predict is split at those it spans, each burn modelled at
+        its exact time. Raises ``ValueError`` for a measurement of the target by a sensor it has no model of."""
         if self._clock is None:
             raise RuntimeError("reset the tracker before processing measurements")
         clock = self._clock
+        self._burns = sorted((clock.tick_of(b.t), b.dv) for b in burns)
         records = []
         mine = [m for m in measurements if m.target == self.target]
         for tick, group in itertools.groupby(mine, key=lambda m: m.k):
@@ -91,8 +97,8 @@ class OrbitTracker:
                     self.cold_start.velocity_std,
                     self.max_consecutive_unabsorbed,
                 )
-            elif tick > self._k:
-                self.filter.predict(dt=clock.interval(self._k, tick))
+            else:
+                self._predict_to(tick)
             self._k = tick
             outcomes = []
             for m in samples:
@@ -104,9 +110,7 @@ class OrbitTracker:
             self.filter.end_step(outcomes)
         if self.filter is None:
             return None, tuple(records)
-        if k > self._k:
-            self.filter.predict(dt=clock.interval(self._k, k))
-            self._k = k
+        self._predict_to(k)
         estimate = Estimate(
             target=self.target,
             k=k,
@@ -116,6 +120,21 @@ class OrbitTracker:
             unabsorbed_run=self.filter.consecutive_unabsorbed,
         )
         return estimate, tuple(records)
+
+    def _predict_to(self, k: int) -> None:
+        """Predict from the filter's tick to ``k``, split at each known burn in (t_{self._k}, t_k], which is applied
+        at its offset into its piece (the burn-step control ``u = [dv, tau]``)."""
+        assert self.filter is not None and self._clock is not None
+        clock = self._clock
+        for (tick, tau), dv in self._burns:
+            if self._k < tick <= k:
+                dt = clock.interval(self._k, tick)
+                offset = dt if tau == clock.base_tick else min(clock.interval(self._k, tick - 1) + tau, dt)
+                self.filter.predict(u=np.append(dv, offset), dt=dt)
+                self._k = tick
+        if k > self._k:
+            self.filter.predict(dt=clock.interval(self._k, k))
+            self._k = k
 
     def _update(self, m: Measurement) -> tuple[UpdateOutcome, float]:
         assert self.filter is not None

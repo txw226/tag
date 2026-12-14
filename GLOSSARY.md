@@ -168,6 +168,10 @@ _Avoid_: Agent (outside reinforcement learning), controller, onboard (as a noun 
 A manoeuvre as the flight software ordered it, pointed with its own estimate of the satellite's state.
 _Avoid_: Planned manoeuvre, nominal burn
 
+**Command schedule**:
+A flight software's time-ordered future manoeuvres, all after now and at most one per base tick. At every wake it emits all of them as commanded manoeuvres, replacing what the world holds, so cancelling and replanning are just a new list.
+_Avoid_: Command queue, burn plan (a manoeuvre plan is what gets queued)
+
 **Executed manoeuvre**:
 The manoeuvre the world actually applied for a commanded one, after execution errors.
 _Avoid_: Realized manoeuvre, actual burn
