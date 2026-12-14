@@ -11,24 +11,28 @@ q = 1e-11 km²/s³ of process noise (≈ 1 mm/s² over 10 s) it takes minutes of
 
 Errors are shown in the satellite's own RIC frame (radial, in-track, cross-track, from the true state).
 
-Run:  uv run python examples/filtering/manoeuvre_ekf.py [--seed N] [--no-show]
-Writes examples/filtering/out/manoeuvre_ekf.html.
+Run:  uv run python examples/manoeuvre_ekf.py [--seed N] [--no-show]
+Writes examples/out/manoeuvre_ekf.html.
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import plotly.graph_objects as go
-from _plotting import band, chi2_bounds, nees, rmse
 from plotly.subplots import make_subplots
 
 from tag.filtering.models import make_orbit_model
 from tag.mission import GnssSensor, Mission, MissionLog, OpenLoopFlightSoftware, Scenario
 from tag.propagation import Manoeuvre, Satellite, covariance_to_ric, keplerian_to_cartesian, vector_to_ric
+
+# The shared plotting helpers live with the filtering examples.
+sys.path.insert(0, str(Path(__file__).parent / "filtering"))
+from _plotting import band, chi2_bounds, nees, rmse
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)  # calendar epoch of the mission (t = 0)
 DT = 10.0  # s: base tick, one fix every 10 s, and the flight software wakes at each
