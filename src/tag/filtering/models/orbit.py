@@ -26,7 +26,7 @@ propagate; :func:`make_orbit_filter` therefore rejects such posteriors with
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -41,7 +41,14 @@ from tag.propagation import (
     white_noise_acceleration_covariance,
 )
 
-__all__ = ["OrbitModel", "is_elliptic", "make_orbit_filter", "make_orbit_filter_from", "make_orbit_model"]
+__all__ = [
+    "OrbitModel",
+    "is_elliptic",
+    "make_joint_orbit_filter_from",
+    "make_orbit_filter",
+    "make_orbit_filter_from",
+    "make_orbit_model",
+]
 
 
 def is_elliptic(x: ArrayLike, mu: float = EARTH_MU) -> bool:
@@ -234,6 +241,79 @@ def make_orbit_filter_from(
         F_jac=model.F_jac,
         H_jac=model.gnss.H_jac,
         accept_posterior=model.accept_posterior,
+        max_consecutive_unabsorbed=max_consecutive_unabsorbed,
+        dt=model.dt,
+    )
+
+
+class _JointOrbitModel:
+    """``count`` independent orbits stacked in one state (6·count,): each block is ``model``'s dynamics and process
+    noise (each on its own copy of the model, so their one-entry caches don't evict each other), with no coupling.
+    A control is (4·count,): one orbit-model control row per block, an all-NaN row for a block without a burn."""
+
+    def __init__(self, model: OrbitModel, count: int) -> None:
+        self.models = [replace(model) for _ in range(count)]
+        self.count = count
+
+    def _controls(self, u: ArrayLike | None) -> list[NDArray | None]:
+        if u is None:
+            return [None] * self.count
+        u = np.asarray(u, dtype=float)
+        if u.shape != (4 * self.count,):
+            raise ValueError(f"control u must have shape ({4 * self.count},), one (4,) row per orbit, got {u.shape}")
+        return list(u.reshape(self.count, 4))
+
+    def f(self, x: NDArray, u: ArrayLike | None = None, dt: float | None = None) -> NDArray:
+        rows = self._controls(u)
+        return np.concatenate([m.f(x[6 * i : 6 * i + 6], rows[i], dt) for i, m in enumerate(self.models)])
+
+    def F_jac(self, x: NDArray, u: ArrayLike | None = None, dt: float | None = None) -> NDArray:
+        rows = self._controls(u)
+        return _block_diag(*(m.F_jac(x[6 * i : 6 * i + 6], rows[i], dt) for i, m in enumerate(self.models)))
+
+    def process_noise(self, x: ArrayLike, u: ArrayLike | None = None, dt: float | None = None) -> NDArray:
+        x = np.asarray(x, dtype=float)
+        rows = self._controls(u)
+        return _block_diag(*(m.process_noise(x[6 * i : 6 * i + 6], rows[i], dt) for i, m in enumerate(self.models)))
+
+    def accept_posterior(self, x: NDArray, P: NDArray) -> bool:
+        return all(m.accept_posterior(x[6 * i : 6 * i + 6], P) for i, m in enumerate(self.models))
+
+
+def _block_diag(*blocks: NDArray) -> NDArray:
+    """The block-diagonal matrix of square ``blocks``."""
+    n = sum(b.shape[0] for b in blocks)
+    out = np.zeros((n, n))
+    i = 0
+    for b in blocks:
+        j = i + b.shape[0]
+        out[i:j, i:j] = b
+        i = j
+    return out
+
+
+def make_joint_orbit_filter_from(
+    model: OrbitModel, x0: ArrayLike, P0: ArrayLike, max_consecutive_unabsorbed: int | None = None
+) -> ExtendedKalmanFilter:
+    """EKF on several orbits at once, e.g. a deputy and the chief it measures: state ``x0`` (6·S,), the S orbits'
+    states stacked, with covariance ``P0`` (6·S, 6·S). Each orbit follows ``model``'s dynamics and process noise
+    independently (block-diagonal transition and process noise); only measurements of several of them (relative
+    sensors) correlate them. A control is (4·S,), one orbit-model control row per orbit (all NaN: no burn). It has
+    no default measurement: every update needs a sensor acting on the stacked state. A posterior is rejected unless
+    every orbit is elliptic. Raises ``ValueError`` unless ``x0`` is a whole number of orbits."""
+    x0 = np.asarray(x0, dtype=float).reshape(-1)
+    if x0.size == 0 or x0.size % 6:
+        raise ValueError(f"x0 must stack whole orbit states (6·S,), got {x0.size} elements")
+    joint = _JointOrbitModel(model, x0.size // 6)
+    return ExtendedKalmanFilter(
+        f=joint.f,
+        h=None,
+        Q=joint.process_noise,
+        R=None,
+        x0=x0,
+        P0=P0,
+        F_jac=joint.F_jac,
+        accept_posterior=joint.accept_posterior,
         max_consecutive_unabsorbed=max_consecutive_unabsorbed,
         dt=model.dt,
     )

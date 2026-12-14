@@ -7,10 +7,18 @@ import numpy as np
 import pytest
 
 from tag.filtering.kalman import numerical_jacobian
-from tag.filtering.models import OrbitModel, is_elliptic, make_orbit_filter, make_orbit_model
+from tag.filtering.models import (
+    OrbitModel,
+    is_elliptic,
+    make_joint_orbit_filter_from,
+    make_orbit_filter,
+    make_orbit_filter_from,
+    make_orbit_model,
+)
 from tag.propagation import (
     EARTH_MU,
     Ephemeris,
+    ExecutionErrorModel,
     HyperbolicOrbitError,
     Manoeuvre,
     TwoBodyOrbit,
@@ -177,3 +185,71 @@ def test_transition_and_jacobian_share_one_propagation_keyed_on_the_control(monk
     assert len(propagations) == 2
     assert not np.array_equal(m.f(LEO), x_manoeuvre)
     assert len(propagations) == 3
+
+
+# --- Joint filter on several orbits ------------------------------------------------------------------------------------
+
+OTHER = keplerian_to_cartesian([7000.0, 0.002, np.radians(97.0), 1.0, 0.2, 2.0])
+
+
+def test_a_joint_filter_without_shared_measurements_is_two_separate_filters():
+    # Block-diagonal dynamics and process noise, each orbit updated by its own GNSS fix (embedded in the joint state):
+    # the joint estimate is the two separate filters' estimates side by side.
+    m = make_orbit_model(DT, ACCEL_PSD, POS_STD, execution_error=ExecutionErrorModel(0.05, np.radians(2.0)))
+    P0s = [np.diag([0.01**2] * 3 + [1e-5**2] * 3), np.diag([0.1**2] * 3 + [1e-4**2] * 3)]
+    P0 = np.zeros((12, 12))
+    P0[:6, :6], P0[6:, 6:] = P0s
+    joint = make_joint_orbit_filter_from(m, np.concatenate([LEO, OTHER]), P0)
+    separate = [make_orbit_filter_from(m, x, P) for x, P in zip([LEO, OTHER], P0s, strict=True)]
+    rng = np.random.default_rng(0)
+    for step in range(5):
+        burn = step == 2
+        u_first = np.append(DV, 4.0) if burn else None
+        joint.predict(None if not burn else np.r_[u_first, [np.nan] * 4], dt=30.0)  # one sub-stepped, one burn
+        separate[0].predict(u_first, dt=30.0)
+        separate[1].predict(dt=30.0)
+        for i, f in enumerate(separate):
+            z = f.x[:3] + rng.normal(0.0, POS_STD, 3)
+            f.update(z, m.gnss)
+            joint.update(z, _BlockGnss(m.gnss.R, i))
+    for i, f in enumerate(separate):
+        np.testing.assert_allclose(joint.x[6 * i : 6 * i + 6], f.x, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(joint.P[6 * i : 6 * i + 6, 6 * i : 6 * i + 6], f.P, rtol=1e-9, atol=1e-18)
+    np.testing.assert_allclose(joint.P[:6, 6:], 0.0, atol=1e-30)
+
+
+class _BlockGnss:
+    """A position fix of orbit ``i`` in a joint state of two."""
+
+    def __init__(self, R, i):
+        self.R, self.i = R, i
+
+    def h(self, x):
+        return x[6 * self.i : 6 * self.i + 3]
+
+    def H_jac(self, x):
+        H = np.zeros((3, 12))
+        H[:, 6 * self.i : 6 * self.i + 3] = np.eye(3)
+        return H
+
+    def residual(self, z, z_pred):
+        return z - z_pred
+
+
+def test_a_joint_filter_needs_whole_orbits_and_a_control_row_per_orbit():
+    m = make_orbit_model(DT, ACCEL_PSD, POS_STD)
+    with pytest.raises(ValueError, match=r"whole orbit states \(6·S,\), got 9"):
+        make_joint_orbit_filter_from(m, np.zeros(9), np.eye(9))
+    joint = make_joint_orbit_filter_from(m, np.concatenate([LEO, OTHER]), np.eye(12))
+    with pytest.raises(ValueError, match=r"shape \(8,\), one \(4,\) row per orbit"):
+        joint.predict(np.append(DV, 4.0))
+
+
+def test_a_joint_filter_rejects_a_posterior_with_any_orbit_not_elliptic():
+    m = make_orbit_model(DT, ACCEL_PSD, POS_STD)
+    joint = make_joint_orbit_filter_from(m, np.concatenate([LEO, OTHER]), np.eye(12))
+    escaping = OTHER.copy()
+    escaping[3:] *= 2.0
+    assert joint.accept_posterior is not None
+    assert joint.accept_posterior(np.concatenate([LEO, OTHER]), np.eye(12))
+    assert not joint.accept_posterior(np.concatenate([LEO, escaping]), np.eye(12))
