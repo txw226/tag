@@ -1,4 +1,4 @@
-"""Filter models: dynamics, process noise and filter factories shared by sims and the mission."""
+"""Filter models: dynamics, process noise and filter factories shared by the filtering examples and the mission."""
 
 from tag.filtering.models.orbit import (
     OrbitModel,
