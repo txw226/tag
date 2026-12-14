@@ -93,15 +93,15 @@
 <rect x="40" y="530" width="420" height="150" rx="6" fill="#ffffff" stroke="#1f2937" stroke-width="1.5"/>
 <text x="52" y="550" fill="#1f2937" font-weight="bold">REFEREE (referee.py): scores from truth</text>
 <text x="52" y="568" fill="#374151" font-size="12">reset(clock, satellites, truth at tick 0)</text>
-<text x="52" y="583" fill="#374151" font-size="12">score(RefereeInput): k, t, k_from (ticks covered), truth</text>
-<text x="52" y="598" fill="#374151" font-size="12">snapshot (S, 6), executed manoeuvres, this tick&#x27;s reports</text>
+<text x="52" y="583" fill="#374151" font-size="12">score(RefereeInput) every scoring_period: k, t, k_from, truth</text>
+<text x="52" y="598" fill="#374151" font-size="12">snapshot (S, 6), manoeuvres and reports since k_from</text>
 <text x="52" y="613" fill="#374151" font-size="12">→ Score: rewards, terminations, truncations per satellite</text>
 <text x="52" y="628" fill="#374151" font-size="12">(the mission fills in the rest, truncates all at t_max)</text>
 <text x="52" y="643" fill="#374151" font-size="12">Nothing it sees reaches a flight software.</text>
 <rect x="540" y="530" width="420" height="150" rx="6" fill="#ffffff" stroke="#1f2937" stroke-width="1.5"/>
 <text x="552" y="550" fill="#1f2937" font-weight="bold">RECORDER (recorder.py): passive, on one log grid</text>
 <text x="552" y="568" fill="#374151" font-size="12">record_truth(k, world.states) on log-grid ticks</text>
-<text x="552" y="583" fill="#374151" font-size="12">record_manoeuvre(sat, commanded, executed)</text>
+<text x="552" y="583" fill="#374151" font-size="12">record_manoeuvre(CarriedOutManoeuvre)</text>
 <text x="552" y="598" fill="#374151" font-size="12">record_output(sat, output): estimates, updates</text>
 <text x="552" y="613" fill="#374151" font-size="12">recording &quot;full&quot; / &quot;thin&quot; (truth, manoeuvres) / &quot;off&quot;</text>
 <text x="552" y="628" fill="#374151" font-size="12">log() → MissionLog → tag.viz.scene_from_mission_log</text>
@@ -277,6 +277,6 @@
 <text x="263.8" y="1142" fill="#2563eb" font-size="11">buffer (t₀, t₁₀]: the samples at 3, 5, 6, 9, 10 →</text>
 <text x="40" y="1310" fill="#374151" font-size="12">At a wake the tracker predicts to each sample over its own interval (Clock.interval), updates, then predicts to the wake:</text>
 <text x="40" y="1325" fill="#374151" font-size="12">the estimate&#x27;s time of validity, which is on the log grid. Flight software never wakes at tick 0 (reset hands it the initial</text>
-<text x="40" y="1340" fill="#374151" font-size="12">knowledge there). Sensors due on one tick are taken in declared order. Mission._event_ticks (wakes, log, decision) plus</text>
-<text x="40" y="1355" fill="#374151" font-size="12">World.next_event_tick (samples, burns) give the ticks step() lands on; the referee scores only those, weighting by k − k_from.</text>
+<text x="40" y="1340" fill="#374151" font-size="12">knowledge there). Sensors due on one tick are taken in declared order. Mission._event_ticks (wakes, log, decision, scoring)</text>
+<text x="40" y="1355" fill="#374151" font-size="12">plus World.next_event_tick (samples, burns) give the ticks step() lands on; the referee scores its scoring ticks, k − k_from each.</text>
 </svg>
