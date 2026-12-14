@@ -2,6 +2,10 @@
 
 A mission simulation (`tag.mission`, spec #70) flies 2–4 satellites that act only on their own estimates, so the run must be closed-loop: what a satellite estimates at one time decides what it does next. We built it as a synchronous fixed-tick loop with a strict split between one **world**, the only holder of truth, and one **flight software** per satellite, which sees only its own measurements, the initial knowledge it was handed at reset, and its own commands. Satellites exchange no information. A **referee** outside every flight software scores and ends episodes from truth, and a passive recorder logs the run. We chose this shape because it closes the loop with the least machinery, gives strict time sync for free, and maps one-to-one onto the PettingZoo Parallel API that multi-agent reinforcement learning will sit on; BSK-RL takes the same approach.
 
+![Mission architecture: the world / flight software boundary, one tick's phases, and rate groups on one base tick](../img/mission_architecture.svg)
+
+The diagram (#86) was drawn after implementation from the code in `src/tag/mission/`; every arrow is a real call or value there.
+
 ## Considered Options
 
 - **Extending the batch pipeline** (today's formation sim: all truth first, then measurements, then a filter over the arrays): can't close the loop, since nothing can react during a run to what it has estimated. The manoeuvre-planning example had to simulate twice and read true states to plan, the cheat a real spacecraft can't make.
