@@ -235,7 +235,8 @@ class OrbitTracker:
 
     def _update(self, m: Measurement) -> tuple[UpdateOutcome, float]:
         assert self.filter is not None
-        outcome = self.filter.update(m.z, self._model_of(m))
+        z = None if np.isnan(m.z).any() else m.z  # a measurement reported as NaN (no fix) is skipped
+        outcome = self.filter.update(z, self._model_of(m))
         if outcome is UpdateOutcome.SKIPPED:
             return outcome, float("nan")
         y, S = self.filter.y, self.filter.S

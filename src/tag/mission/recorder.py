@@ -39,11 +39,19 @@ class FilterLog:
     nis: F64
 
     @property
+    def skipped(self) -> NDArray[np.bool_]:
+        """(M,) bool: the updates that were skipped, a measurement reported as NaN (read-only)."""
+        return self._mask(UpdateOutcome.SKIPPED)
+
+    @property
     def rejected(self) -> NDArray[np.bool_]:
         """(M,) bool: the updates that were rejected (read-only)."""
-        rejected = np.array([o is UpdateOutcome.REJECTED for o in self.outcome], dtype=bool)
-        rejected.flags.writeable = False
-        return rejected
+        return self._mask(UpdateOutcome.REJECTED)
+
+    def _mask(self, outcome: UpdateOutcome) -> NDArray[np.bool_]:
+        mask = np.array([o is outcome for o in self.outcome], dtype=bool)
+        mask.flags.writeable = False
+        return mask
 
 
 @dataclass(frozen=True, eq=False)
