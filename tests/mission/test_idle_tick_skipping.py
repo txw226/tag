@@ -8,8 +8,16 @@ import numpy as np
 import pytest
 
 from tag.filtering.models import make_orbit_model
-from tag.mission import GnssSensor, Mission, MissionLog, OpenLoopFlightSoftware, Scenario
-from tag.propagation import Manoeuvre, Satellite, keplerian_to_cartesian
+from tag.mission import Clock, GnssSensor, Mission, MissionLog, OpenLoopFlightSoftware, Scenario
+from tag.mission._random import stream
+from tag.mission.world import World
+from tag.propagation import (
+    Manoeuvre,
+    Satellite,
+    WhiteNoiseAcceleration,
+    keplerian_to_cartesian,
+    propagate_burn_step,
+)
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 CHIEF, DEPUTY = Satellite("chief"), Satellite("deputy")
@@ -97,3 +105,37 @@ def test_without_skipping_each_step_is_one_tick():
         mission.step()
         assert mission.world.k == k
     assert mission.done
+
+
+@pytest.mark.parametrize("base_tick", [1.0, 0.1])
+def test_world_truth_is_a_burn_step_and_one_kick_per_tick_however_the_ticks_are_grouped(base_tick):
+    # The reference steps each satellite on its own, one tick at a time, with its own truth stream.
+    clock = Clock(EPOCH, base_tick, 400 * base_tick)
+    seed = np.random.SeedSequence(11)
+    world = World(clock, STATES, ACCEL_PSD, (), seed)
+    # ECI burns: chief on a tick and mid-tick, deputy mid-tick in the same step as the chief's second one.
+    burns = {
+        CHIEF: [Manoeuvre(40 * base_tick, [1e-3, 0, 0]), Manoeuvre(201.5 * base_tick, [0, 1e-3, 0])],
+        DEPUTY: [Manoeuvre(201.25 * base_tick, [0, 0, -1e-3])],
+    }
+    for sat, ms in burns.items():
+        world.set_commands(sat, ms)
+    executed = []
+    for ticks in (1, 7, 32, 100, 1, 59, 200):
+        executed += world.advance(ticks)
+    assert world.k == 400
+    assert [(sat, m) for sat, m, _ in executed] == [
+        (CHIEF, burns[CHIEF][0]),
+        (CHIEF, burns[CHIEF][1]),
+        (DEPUTY, burns[DEPUTY][0]),
+    ]
+
+    noise = WhiteNoiseAcceleration(ACCEL_PSD, base_tick)
+    for sat, x in STATES.items():
+        rng = stream(seed, "truth", sat.name)
+        pending = {clock.tick_of(m.t)[0]: m for m in burns[sat]}
+        for k in range(1, 401):
+            m = pending.get(k)
+            burn = () if m is None else (m.dv, clock.tick_of(m.t)[1])
+            x = propagate_burn_step(x, base_tick, *burn) + noise.draw(rng)
+        np.testing.assert_array_equal(world.state(sat), x)

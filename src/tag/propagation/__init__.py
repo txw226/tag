@@ -32,6 +32,7 @@ from tag.propagation._propagation import (
     keplerian_to_cartesian,
     mean_to_osculating,
     osculating_to_mean,
+    propagate_kicked,
     propagate_many,
     solve_lambert,
 )
@@ -100,6 +101,7 @@ __all__ = [
     "plan_rendezvous",
     "propagate_burn_step",
     "propagate_burn_step_with_stm",
+    "propagate_kicked",
     "propagate_many",
     "ric_basis",
     "ric_relative_position",

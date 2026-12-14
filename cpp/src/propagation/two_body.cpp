@@ -175,4 +175,15 @@ void propagate_grid(std::span<const TwoBodyOrbit> orbits, std::span<const double
   }
 }
 
+void propagate_kicked_step(std::span<double> rvs, double dt, std::span<const double> kicks, double mu) noexcept {
+  for (std::size_t i = 0; i < rvs.size(); i += 6) {
+    State rv;
+    std::copy_n(rvs.begin() + static_cast<std::ptrdiff_t>(i), 6, rv.begin());
+    const State next = TwoBodyOrbit(rv, mu).propagate(dt);
+    for (std::size_t j = 0; j < 6; ++j) {
+      rvs[i + j] = next[j] + kicks[i + j];
+    }
+  }
+}
+
 } // namespace tag::propagation
