@@ -7,3 +7,4 @@ The C++ orbit propagator and the Python Kalman filtering code live in one repo, 
 - Every `uv sync` builds the C++ extension. uv `cache-keys` on the C++ sources make it rebuild only when they change; Python edits apply live through scikit-build-core's editable mode.
 - Builds are for personal use only: `-O3 -march=native` locally, portable flags in CI, no PyPI wheels.
 - Amended 2026-12-11: a third subpackage, `tag.viz` (orbit visualization, ADR 0003), may import both `tag.filtering` and `tag.propagation`; neither may import it.
+- Amended 2026-12-14: a fourth subpackage, `tag.mission` (the closed-loop mission simulation, ADR 0005), may import `tag.filtering` and `tag.propagation`; only `tag.viz` may import it (for the mission-log-to-scene adapter). Neither filtering nor propagation may import it. The import rules for every subpackage are checked by the import-rule test in `tests/viz/test_scene.py`.

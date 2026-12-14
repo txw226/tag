@@ -13,23 +13,48 @@ LEO = np.array([6778.0, 0.0, 0.0, 0.0, 6.9, 3.6])  # km, km/s
 SRC = Path(__file__).resolve().parents[2] / "src" / "tag"
 
 
+# ADR 0001: which tag subpackages each subpackage may import (besides itself).
+_ALLOWED_IMPORTS = {
+    "propagation": set(),
+    "filtering": {"propagation"},
+    "mission": {"propagation", "filtering"},
+    "viz": {"propagation", "filtering", "mission"},
+}
+
+
 def _imported_modules(path: Path) -> set[str]:
+    package = ".".join(path.relative_to(SRC.parent).with_suffix("").parts[:-1])
     names: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            names.add(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            parts = [] if node.module is None else [node.module]
+            if node.level:  # relative: resolve against the file's package
+                parts = package.split(".")[: len(package.split(".")) - node.level + 1] + parts
+            module = ".".join(parts)
+            names.add(module)
+            names.update(f"{module}.{alias.name}" for alias in node.names)  # `from tag import viz`
     return names
 
 
-@pytest.mark.parametrize("package", ["filtering", "propagation"])
-def test_core_packages_never_import_viz(package: str) -> None:
-    files = sorted((SRC / package).rglob("*.py"))
-    assert files
-    for path in files:
-        offenders = {m for m in _imported_modules(path) if m == "tag.viz" or m.startswith("tag.viz.")}
-        assert not offenders, f"{path} imports {offenders}"
+def _tag_subpackage(module: str) -> str | None:
+    parts = module.split(".")
+    return parts[1] if len(parts) > 1 and parts[0] == "tag" else None
+
+
+def test_import_rules_cover_every_subpackage() -> None:
+    subpackages = {p.name for p in SRC.iterdir() if (p / "__init__.py").is_file()}
+    assert subpackages <= _ALLOWED_IMPORTS.keys()
+
+
+@pytest.mark.parametrize("package", sorted(_ALLOWED_IMPORTS))
+def test_subpackages_import_only_what_adr_0001_allows(package: str) -> None:
+    allowed = _ALLOWED_IMPORTS[package] | {package}
+    for path in sorted((SRC / package).rglob("*.py")):
+        imported = {_tag_subpackage(m) for m in _imported_modules(path)}
+        offenders = imported - allowed - {None}
+        assert not offenders, f"{path} imports tag.{offenders} (ADR 0001)"
 
 
 def _truth(ts: np.ndarray) -> np.ndarray:
