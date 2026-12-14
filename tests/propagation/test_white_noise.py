@@ -49,3 +49,10 @@ def test_bad_density_or_interval_raises(q, dt, match):
         white_noise_acceleration_covariance(q, dt)
     with pytest.raises(ValueError, match=match):
         WhiteNoiseAcceleration(q, dt)
+
+
+def test_n_kicks_at_once_equal_n_single_kicks_bit_for_bit():
+    noise = WhiteNoiseAcceleration(1e-11, 1.0)
+    rng = np.random.default_rng(1)
+    singles = np.array([noise.draw(rng) for _ in range(500)])
+    np.testing.assert_array_equal(noise.draw(np.random.default_rng(1), 500), singles)
