@@ -16,7 +16,7 @@ from tag.mission.boundary import (
     UpdateRecord,
 )
 from tag.mission.clock import Clock
-from tag.mission.flight_software import OpenLoopFlightSoftware
+from tag.mission.flight_software import OpenLoopFlightSoftware, Planner, PlanningFlightSoftware
 from tag.mission.mission import Mission, Scenario
 from tag.mission.navigation import ColdStart, OrbitTracker
 from tag.mission.recorder import FilterLog, MissionLog
@@ -39,6 +39,8 @@ __all__ = [
     "MissionLog",
     "OpenLoopFlightSoftware",
     "OrbitTracker",
+    "Planner",
+    "PlanningFlightSoftware",
     "Scenario",
     "TrueSensor",
     "UpdateRecord",
