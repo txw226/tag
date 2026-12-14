@@ -1,8 +1,9 @@
 """The recorder: a passive observer of the mission loop, writing the mission log on one log grid.
 
 Called by the loop only, never by a flight software. Truth is sampled on every log-grid tick; a flight software's
-estimates are stored at their time of validity, which must be on the log grid, and stay NaN on every other row
-(never filled in by propagation). Buffers are preallocated numpy arrays per channel.
+estimates are stored at their time of validity when it is on the log grid (a log period coarser than the wakes
+keeps only the wakes on it) and stay NaN on every other row (never filled in by propagation); every update is
+kept, at its own time. Buffers are preallocated numpy arrays per channel.
 """
 
 from __future__ import annotations
@@ -120,16 +121,14 @@ class Recorder:
         self._manoeuvres[satellite].append((commanded, executed))
 
     def record_output(self, owner: Satellite, output: FlightSoftwareOutput) -> None:
-        """``owner``'s report from one wake. Raises ``ValueError`` for an estimate off the log grid (when recorded)."""
+        """``owner``'s report from one wake. An estimate whose time of validity is off the log grid (a log period
+        coarser than the wakes) isn't logged; its updates always are."""
         if not self._filters_on:
             return
         for estimate in output.estimates:
             row = self._row(estimate.k)
             if row is None:
-                raise ValueError(
-                    f"{owner.name}'s estimate of {estimate.target.name} at t = {estimate.t} s is not on the log grid "
-                    f"(every {self.clock.interval(0, self.log_ticks)} s)"
-                )
+                continue
             channel = self._channel((owner, estimate.target))
             channel.x[row], channel.P[row] = estimate.x, estimate.P
             channel.unabsorbed_run[row] = estimate.unabsorbed_run
