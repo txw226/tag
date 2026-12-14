@@ -176,6 +176,10 @@ _Avoid_: Command queue, burn plan (a manoeuvre plan is what gets queued)
 The manoeuvre the world actually applied for a commanded one, after execution errors.
 _Avoid_: Realized manoeuvre, actual burn
 
+**Execution error**:
+How far an executed manoeuvre's Δv scatters about the commanded one: a relative magnitude error and a pointing error (a small tilt, isotropic about the burn). The world draws it; a filter that knows the burn only as commanded adds its covariance to the process noise at the burn.
+_Avoid_: Thruster noise, burn error (ambiguous with a planning miss)
+
 **Referee**:
 The part of a mission simulation that scores and ends an episode from the world's truth, outside every flight software. A policy only ever sees its reward, never the truth it was computed from.
 _Avoid_: Judge, reward function (one thing the referee computes)
