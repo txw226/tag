@@ -3,9 +3,10 @@
 Per satellite it holds the true ECI state, steps it one base tick at a time with the shared burn-step propagation
 (two-body) plus that tick's white-noise acceleration kick, and holds the true sensor models, which measure the truth
 snapshot at their exact times. It carries out each satellite's commanded manoeuvres (ECI, pointed onboard by its
-flight software) at their exact times within the tick. At reset it draws each owner's initial knowledge of a target
-from the truth. Each satellite's truth noise, each sensor's noise and each initial-knowledge draw come from its own
-random stream, keyed by name (:mod:`tag.mission._random`).
+flight software) at their exact times within the tick, as executed manoeuvres scattered by an optional execution-error
+model. At reset it draws each owner's initial knowledge of a target
+from the truth. Each satellite's truth noise and execution errors, each sensor's noise and each initial-knowledge draw
+come from its own random stream, keyed by name (:mod:`tag.mission._random`).
 
 Truth is kept as one (S, 6) array, so stepping it is a function of arrays (a batched or compiled step can replace
 :meth:`World.advance` without changing the API).
@@ -24,7 +25,15 @@ from tag.mission.boundary import InitialKnowledge, Measurement
 from tag.mission.clock import Clock
 from tag.mission.schedule import check_commands
 from tag.mission.sensors import TrueSensor
-from tag.propagation import EARTH_MU, Manoeuvre, Satellite, WhiteNoiseAcceleration, propagate_burn_step, propagate_many
+from tag.propagation import (
+    EARTH_MU,
+    ExecutionErrorModel,
+    Manoeuvre,
+    Satellite,
+    WhiteNoiseAcceleration,
+    propagate_burn_step,
+    propagate_many,
+)
 
 __all__ = ["World"]
 
@@ -33,6 +42,7 @@ class World:
     """Truth for ``initial_states`` (ECI, at tick 0, in the order given) on ``clock``, with white-noise acceleration
     of spectral density ``accel_psd`` (km^2/s^3 per axis) and the true ``sensors`` (unique names, observers and
     targets among the satellites, periods whole multiples of the base tick). ``seed`` roots every random stream.
+    ``execution_error`` scatters every executed manoeuvre about its command (None: executed exactly as commanded).
 
     Raises ``ValueError`` for a duplicate sensor name, a sensor on an unknown satellite or a bad period (naming it).
     """
@@ -45,6 +55,7 @@ class World:
         sensors: Sequence[TrueSensor],
         seed: np.random.SeedSequence,
         mu: float = EARTH_MU,
+        execution_error: ExecutionErrorModel | None = None,
     ) -> None:
         self.clock = clock
         self.mu = mu
@@ -54,6 +65,8 @@ class World:
         self._noise = WhiteNoiseAcceleration(accel_psd, clock.base_tick)
         self._seed = seed
         self._truth_rngs = [stream(seed, "truth", sat.name) for sat in self.satellites]
+        self.execution_error = execution_error
+        self._execution_rngs = [stream(seed, "execution", sat.name) for sat in self.satellites]
         self.sensors: tuple[TrueSensor, ...] = tuple(sensors)
         names = [s.name for s in self.sensors]
         for sensor in self.sensors:
@@ -126,7 +139,8 @@ class World:
         that tick's noise kick. The kicks of all ``ticks`` ticks are drawn at once (equal to drawing them tick by
         tick, so the result doesn't depend on how the ticks are grouped) and every satellite without a burn is
         propagated in one batched call. Returns ``(satellite, commanded, executed)`` for each manoeuvre carried out,
-        in time order (executed = commanded: no execution error yet)."""
+        in time order (executed = commanded, the same object, without an execution-error model; otherwise an ECI manoeuvre
+        at the same time drawn from the satellite's own execution stream, only when it burns)."""
         kicks = np.stack([self._noise.draw(rng, ticks) for rng in self._truth_rngs], axis=1)  # (ticks, S, 6)
         dt = self.clock.base_tick
         dts = np.array([dt])
@@ -138,8 +152,13 @@ class World:
                 command = commands.pop(k, None)
                 if command is not None:
                     tau = self.clock.tick_of(command.t)[1]
-                    x[i] = propagate_burn_step(self._states[i], dt, command.dv, tau, mu=self.mu)
-                    done.append((self.satellites[i], command, command))
+                    executed = command
+                    if self.execution_error is not None:
+                        executed = Manoeuvre(
+                            command.t, self.execution_error.execute(command.dv, self._execution_rngs[i])
+                        )
+                    x[i] = propagate_burn_step(self._states[i], dt, executed.dv, tau, mu=self.mu)
+                    done.append((self.satellites[i], command, executed))
             self._states = x + kick
             self.k = k
         return tuple(done)

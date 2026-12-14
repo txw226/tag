@@ -14,7 +14,9 @@ the truth's kicks come from), over intervals up to ``max_substep`` (default 10 s
 formula ignores gravity's coupling, a relative error growing as (n dt)^2 (about 0.1 after 300 s in
 LEO), so a longer interval is split into equal sub-steps along the trajectory from ``x`` (through
 the burn in ``u``, if any): each sub-step's noise is added at its end and carried to the interval's
-end through the state transition matrices. The mean and ``F_jac`` stay one exact step. The measurement is a 3D
+end through the state transition matrices. With an ``execution_error`` model (:class:`~tag.propagation
+.ExecutionErrorModel`), a known burn is taken as commanded and its execution scatter is added to the process noise
+at the burn. The mean and ``F_jac`` stay one exact step. The measurement is a 3D
 :class:`~tag.filtering.sensors.GnssPosition` fix. An EKF update can produce a posterior that
 is not an elliptic orbit (e >= 1, e.g. from a wild measurement), which ``TwoBodyOrbit`` cannot
 propagate; :func:`make_orbit_filter` therefore rejects such posteriors with
@@ -33,6 +35,7 @@ from tag.filtering.kalman import ExtendedKalmanFilter
 from tag.filtering.sensors import GnssPosition
 from tag.propagation import (
     EARTH_MU,
+    ExecutionErrorModel,
     TwoBodyOrbit,
     propagate_burn_step_with_stm,
     white_noise_acceleration_covariance,
@@ -57,6 +60,8 @@ class OrbitModel:
     accel_psd: float  # km^2/s^3 per axis, spectral density of the white-noise acceleration
     gnss: GnssPosition
     max_substep: float = 10.0  # s, longest interval the process noise takes in one free-particle step
+    # Assumed scatter of a known burn's execution: its covariance enters the process noise at the burn (None: none).
+    execution_error: ExecutionErrorModel | None = None
     # One-entry cache, so the EKF's f and F_jac for the same x, u and dt share one
     # propagation. Keyed on dt and mu too, so another dt or a reassigned mu can't serve a stale result.
     _cache_key: tuple[bytes, float, float, bytes | None] | None = field(
@@ -78,8 +83,11 @@ class OrbitModel:
 
         Up to ``max_substep`` it is :func:`~tag.propagation.white_noise_acceleration_covariance` ``(accel_psd,
         dt)`` (``x`` and ``u`` unused); a longer ``dt`` is split into ``ceil(dt / max_substep)`` equal sub-steps,
-        ``P <- Phi P Phi^T + Q(h)`` along the trajectory from ``x``, starting from zero. Raises ``ValueError``
-        for a bad ``u`` (as :meth:`f`).
+        ``P <- Phi P Phi^T + Q(h)`` along the trajectory from ``x``, starting from zero. With an
+        ``execution_error`` model and a burn in ``u``, the burn's execution covariance
+        (:meth:`~tag.propagation.ExecutionErrorModel.covariance` of the commanded Δv) is added to the velocity at
+        the burn and carried to the interval's end through the state transition matrices (so ``x`` is used then
+        even within one sub-step). Raises ``ValueError`` for a bad ``u`` (as :meth:`f`).
         """
         dt = self.dt if dt is None else float(dt)
         control = self._manoeuvre_control(u)
@@ -87,7 +95,10 @@ class OrbitModel:
             raise ValueError(f"burn offset tau must be in (0, dt] = (0, {dt}], got {control[3]}")
         # A relative 1e-12 slack, so a dt that rounds a hair above a multiple of max_substep isn't split once more.
         steps = max(1, math.ceil(dt / self.max_substep * (1.0 - 1e-12)))
-        if steps == 1:
+        burn_cov = None
+        if control is not None and self.execution_error is not None:
+            burn_cov = self.execution_error.covariance(control[:3])
+        if steps == 1 and burn_cov is None:
             return white_noise_acceleration_covariance(self.accel_psd, dt)
         state = np.array(x, dtype=float).reshape(6)
         P = np.zeros((6, 6))
@@ -97,7 +108,16 @@ class OrbitModel:
             h = end - start
             if control is not None and start < control[3] <= end:
                 tau = min(control[3] - start, h)
-                state, phi = propagate_burn_step_with_stm(state, h, control[:3], tau, mu=self.mu)
+                if burn_cov is None:
+                    state, phi = propagate_burn_step_with_stm(state, h, control[:3], tau, mu=self.mu)
+                else:
+                    # The execution error enters the velocity at the burn and is carried to the sub-step's end.
+                    state, phi = propagate_burn_step_with_stm(state, tau, control[:3], tau, mu=self.mu)
+                    P = phi @ P @ phi.T
+                    P[3:, 3:] += burn_cov
+                    phi = np.eye(6)
+                    if tau < h:
+                        state, phi = propagate_burn_step_with_stm(state, h - tau, mu=self.mu)
             else:
                 state, phi = propagate_burn_step_with_stm(state, h, mu=self.mu)
             P = phi @ P @ phi.T + white_noise_acceleration_covariance(self.accel_psd, h)
@@ -160,17 +180,19 @@ def make_orbit_model(
     mu: float = EARTH_MU,
     gnss_every: int = 1,
     max_substep: float = 10.0,
+    execution_error: ExecutionErrorModel | None = None,
 ) -> OrbitModel:
     """Orbit filter model: two-body dynamics with fixed interval ``dt``, a white-noise acceleration of
     spectral density ``accel_psd`` (km^2/s^3, per axis; process noise sub-stepped past ``max_substep``
     seconds), and a 3D position fix with noise ``position_noise_std`` (km, per axis) every
-    ``gnss_every`` steps."""
+    ``gnss_every`` steps; ``execution_error`` is the assumed scatter of known burns (process noise at the burn)."""
     return OrbitModel(
         dt=dt,
         mu=mu,
         accel_psd=accel_psd,
         gnss=GnssPosition(position_noise_std, every=gnss_every, dim=3),
         max_substep=max_substep,
+        execution_error=execution_error,
     )
 
 
