@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import numpy as np
+from numpy.typing import NDArray
 
 from tag.filtering.kalman import UpdateOutcome
 from tag.mission._frozen import F64, read_only
@@ -36,9 +37,11 @@ class FilterLog:
     nis: F64
 
     @property
-    def rejected(self) -> F64:
-        """(M,) bool: the updates that were rejected."""
-        return read_only(np.array([o is UpdateOutcome.REJECTED for o in self.outcome], dtype=bool))
+    def rejected(self) -> NDArray[np.bool_]:
+        """(M,) bool: the updates that were rejected (read-only)."""
+        rejected = np.array([o is UpdateOutcome.REJECTED for o in self.outcome], dtype=bool)
+        rejected.flags.writeable = False
+        return rejected
 
 
 @dataclass(frozen=True, eq=False)
@@ -48,7 +51,7 @@ class MissionLog:
     (owner, target), and per satellite the manoeuvres carried out, in time order and at their exact times (not on
     the log grid): ``commanded`` as the world held them when they fired (ECI, pointed onboard) and ``executed`` as
     the world applied them (equal to the commanded ones until execution errors arrive). A cancelled command is in
-    neither."""
+    neither. Keys are in satellite order (pairs by owner, then target), whatever order flight software ran in."""
 
     epoch: datetime
     t: F64
@@ -120,7 +123,10 @@ class Recorder:
         t = self.clock.times(self._ks[:n])
         truth = {sat: Ephemeris(epoch, t, self._truth[i, :n]) for i, sat in enumerate(self.satellites)}
         estimates, filters = {}, {}
-        for pair, channel in self._filters.items():
+        # In satellite order of (owner, target), so the log doesn't depend on the order flight software ran in.
+        order = {sat: i for i, sat in enumerate(self.satellites)}
+        for pair in sorted(self._filters, key=lambda pair: (order[pair[0]], order[pair[1]])):
+            channel = self._filters[pair]
             estimates[pair] = Ephemeris(epoch, t, channel.x[:n], channel.P[:n])
             filters[pair] = FilterLog(
                 unabsorbed_run=read_only(channel.unabsorbed_run[:n]),
