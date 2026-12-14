@@ -153,3 +153,29 @@ _Avoid_: Chief, deputy (those are relative-motion roles, not observation roles)
 **Sun angle**:
 The angle at the observer between the line of sight to the target and the direction to the Sun: 0° puts the Sun in the observer's face, 180° at its back.
 _Avoid_: Phase angle (measured at the target, roughly 180° minus the sun angle), solar exclusion angle
+
+### Mission simulation
+
+**World**:
+The single holder of every satellite's true state, which carries out manoeuvres and produces measurements but never decides anything.
+_Avoid_: Plant, environment (reserved for the reinforcement-learning interface), simulator
+
+**Flight software**:
+One satellite's decision-making, which sees only its own measurements and commands, never the world's truth. In reinforcement learning, an agent is a flight software whose guidance is a learned policy.
+_Avoid_: Agent (outside reinforcement learning), controller, onboard (as a noun in prose)
+
+**Commanded manoeuvre**:
+A manoeuvre as the flight software ordered it, pointed with its own estimate of the satellite's state.
+_Avoid_: Planned manoeuvre, nominal burn
+
+**Executed manoeuvre**:
+The manoeuvre the world actually applied for a commanded one, after execution errors.
+_Avoid_: Realized manoeuvre, actual burn
+
+**Referee**:
+The part of a mission simulation that scores and ends an episode from the world's truth, outside every flight software. A policy only ever sees its reward, never the truth it was computed from.
+_Avoid_: Judge, reward function (one thing the referee computes)
+
+**Time of validity**:
+The time an estimate or measurement describes, as opposed to when it was made or received.
+_Avoid_: Timestamp (ambiguous between the two), age
