@@ -48,7 +48,8 @@ class FilterLog:
 class MissionLog:
     """A run on the log grid ``t`` (s from the calendar ``epoch``): ``truth`` per satellite and ``estimates`` per
     (owner, target) as ephemerides (estimates with covariances, NaN rows between wakes), and ``filters`` per
-    (owner, target)."""
+    (owner, target). Keys are in satellite order (pairs by owner, then target), whatever order flight software ran
+    in."""
 
     epoch: datetime
     t: F64
@@ -113,7 +114,10 @@ class Recorder:
         t = self.clock.times(self._ks[:n])
         truth = {sat: Ephemeris(epoch, t, self._truth[i, :n]) for i, sat in enumerate(self.satellites)}
         estimates, filters = {}, {}
-        for pair, channel in self._filters.items():
+        # In satellite order of (owner, target), so the log doesn't depend on the order flight software ran in.
+        order = {sat: i for i, sat in enumerate(self.satellites)}
+        for pair in sorted(self._filters, key=lambda pair: (order[pair[0]], order[pair[1]])):
+            channel = self._filters[pair]
             estimates[pair] = Ephemeris(epoch, t, channel.x[:n], channel.P[:n])
             filters[pair] = FilterLog(
                 unabsorbed_run=read_only(channel.unabsorbed_run[:n]),
