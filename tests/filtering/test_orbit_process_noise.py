@@ -11,8 +11,10 @@ import pytest
 from tag.filtering.models import make_orbit_filter, make_orbit_model
 from tag.propagation import (
     EARTH_MU,
+    ExecutionErrorModel,
     WhiteNoiseAcceleration,
     keplerian_to_cartesian,
+    propagate_burn_step,
     propagate_burn_step_with_stm,
     propagate_many,
     white_noise_acceleration_covariance,
@@ -134,3 +136,47 @@ def test_truth_spread_over_30_min_matches_the_analytic_process_noise_at_any_tick
     assert_consistent(deviations, P)
     single = make_orbit_model(DT, Q_PSD, POS_STD, max_substep=np.inf).process_noise(LEO, None, 1800.0)
     assert mean_nees(deviations, single) > NEES_BOUNDS[1]
+
+
+EXECUTION = ExecutionErrorModel(magnitude_std=0.05, pointing_std=np.radians(3.0))
+
+
+@pytest.mark.parametrize(
+    "dt, tau",
+    [(10.0, 4.0), (10.0, 10.0), (60.0, 25.0), (60.0, 60.0)],
+    ids=["mid-step", "at-end", "sub-stepped", "sub-stepped-at-end"],
+)
+def test_a_known_burns_execution_error_adds_the_spread_of_the_executed_burn(dt, tau):
+    # No acceleration noise: the process noise is the spread of the end state over executions of the burn alone.
+    m = make_orbit_model(DT, 0.0, POS_STD, execution_error=EXECUTION)
+    u = np.append(DV, tau)
+    P = m.process_noise(LEO, u, dt)
+    rng = np.random.default_rng(3)
+    ends = np.array([propagate_burn_step(LEO, dt, EXECUTION.execute(DV, rng), tau, mu=EARTH_MU) for _ in range(20_000)])
+    deviations = ends - propagate_burn_step(LEO, dt, DV, tau, mu=EARTH_MU)
+    # Rank 3 (one velocity kick), so compare entries: 20k runs give variances to ~1 % and correlations to ~0.007.
+    cov = np.cov(deviations.T)
+    np.testing.assert_allclose(np.diag(cov), np.diag(P), rtol=0.04)
+    sd = np.sqrt(np.diag(P))
+    sd[sd == 0] = 1.0  # a burn at the interval's end leaves the position alone
+    np.testing.assert_allclose(cov / np.outer(sd, sd), P / np.outer(sd, sd), rtol=0, atol=0.03)
+
+
+def test_execution_error_adds_to_the_acceleration_noise_and_needs_a_burn():
+    plain = make_orbit_model(DT, Q_PSD, POS_STD)
+    noisy = make_orbit_model(DT, Q_PSD, POS_STD, execution_error=EXECUTION)
+    burn_only = make_orbit_model(DT, 0.0, POS_STD, execution_error=EXECUTION)
+    for dt, tau in ((10.0, 4.0), (60.0, 25.0)):
+        u = np.append(DV, tau)
+        np.testing.assert_allclose(
+            noisy.process_noise(LEO, u, dt),
+            plain.process_noise(LEO, u, dt) + burn_only.process_noise(LEO, u, dt),
+            rtol=1e-12,
+            atol=0,
+        )
+    # No burn: exactly the model without execution errors.
+    for dt in (10.0, 60.0):
+        np.testing.assert_array_equal(noisy.process_noise(LEO, None, dt), plain.process_noise(LEO, None, dt))
+        np.testing.assert_array_equal(
+            noisy.process_noise(LEO, np.full(4, np.nan), dt), plain.process_noise(LEO, None, dt)
+        )
