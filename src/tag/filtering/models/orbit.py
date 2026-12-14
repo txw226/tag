@@ -38,7 +38,7 @@ from tag.propagation import (
     white_noise_acceleration_covariance,
 )
 
-__all__ = ["OrbitModel", "is_elliptic", "make_orbit_filter", "make_orbit_model"]
+__all__ = ["OrbitModel", "is_elliptic", "make_orbit_filter", "make_orbit_filter_from", "make_orbit_model"]
 
 
 def is_elliptic(x: ArrayLike, mu: float = EARTH_MU) -> bool:
@@ -194,6 +194,14 @@ def make_orbit_filter(
     P0 = np.zeros((6, 6))
     P0[:3, :3] = model.gnss.R
     P0[3:, 3:] = velocity_std**2 * np.eye(3)
+    return make_orbit_filter_from(model, x0, P0, max_consecutive_unabsorbed)
+
+
+def make_orbit_filter_from(
+    model: OrbitModel, x0: ArrayLike, P0: ArrayLike, max_consecutive_unabsorbed: int | None = None
+) -> ExtendedKalmanFilter:
+    """EKF on ``model`` started at state ``x0`` (6,) with covariance ``P0`` (6, 6), e.g. an initial knowledge,
+    rejecting non-elliptic posteriors; otherwise as :func:`make_orbit_filter`."""
     return ExtendedKalmanFilter(
         f=model.f,
         h=model.gnss.h,

@@ -285,6 +285,6 @@ class ExtendedKalmanFilter(KalmanFilterBase):
                 out.rejected[k, s] = outcome is UpdateOutcome.REJECTED
                 outcomes.append(outcome)
             out.x_post[k], out.P_post[k] = self.x, self.P
-            self._end_step(outcomes, k)
+            self.end_step(outcomes, k)
             out.unabsorbed_run[k] = self.consecutive_unabsorbed
         return out
