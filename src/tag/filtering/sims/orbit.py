@@ -5,14 +5,15 @@ State: [x, y, z, vx, vy, vz] in km and km/s (ECI), time in s, with
 
 The truth follows two-body motion plus a random acceleration held constant
 over each timestep (unmodelled forces). Each step is the exact two-body
-propagation of the previous state (:class:`~tag.propagation.TwoBodyOrbit`)
+propagation of the previous state (:func:`~tag.propagation.propagate_burn_step`)
 plus that acceleration's kick ``Gamma @ a``, with the same ``Gamma`` as the
 projectile sims. This ignores gravity changing during the step, a relative
 error of about (n dt)^2 in the kick (1e-4 for LEO at 10 s), so the filter's
 ``Q = sigma^2 Gamma Gamma^T`` matches the truth's noise.
 
 The filter model's ``f`` is the same two-body propagation and ``F_jac`` its
-closed-form state transition matrix. Both take an optional control
+closed-form state transition matrix, both from
+:func:`~tag.propagation.propagate_burn_step_with_stm`. Both take an optional control
 ``u = [dv_x, dv_y, dv_z (ECI), tau]``, a known impulsive manoeuvre ``tau`` in
 (0, dt] seconds into the step; ``None`` or an all-NaN row is no burn. The measurement is a 3D
 :class:`~tag.filtering.sensors.GnssPosition` fix. An EKF update can produce
@@ -31,7 +32,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from tag.filtering.kalman import ExtendedKalmanFilter
 from tag.filtering.sensors import GnssPosition
-from tag.propagation import EARTH_MU, TwoBodyOrbit
+from tag.propagation import EARTH_MU, TwoBodyOrbit, propagate_burn_step, propagate_burn_step_with_stm
 
 __all__ = [
     "EARTH_MU",
@@ -68,7 +69,8 @@ class OrbitModel:
     _cache: tuple[NDArray, NDArray] | None = field(default=None, init=False, repr=False, compare=False)
 
     def _manoeuvre_control(self, u: ArrayLike | None) -> NDArray | None:
-        """Validated control ``[dv_x, dv_y, dv_z, tau]``, or None for no burn (``None`` or all NaN)."""
+        """Control ``[dv_x, dv_y, dv_z, tau]`` of shape (4,), all finite, or None for no burn (``None`` or all
+        NaN); ``propagate_burn_step`` checks the burn itself."""
         if u is None:
             return None
         u = np.asarray(u, dtype=float)
@@ -78,8 +80,6 @@ class OrbitModel:
             return None
         if not np.isfinite(u).all():
             raise ValueError(f"control u must be all finite or all NaN (no burn), got {u}")
-        if not 0.0 < u[3] <= self.dt:
-            raise ValueError(f"burn offset tau must be in (0, dt = {self.dt}], got {u[3]}")
         return u
 
     def _propagate_with_stm(self, x: NDArray, u: ArrayLike | None) -> tuple[NDArray, NDArray]:
@@ -88,18 +88,9 @@ class OrbitModel:
         key = (x.tobytes(), self.dt, self.mu, None if control is None else control.tobytes())
         if self._cache is None or key != self._cache_key:
             if control is None:
-                self._cache = TwoBodyOrbit(x, self.mu).propagate_with_stm(self.dt)
+                self._cache = propagate_burn_step_with_stm(x, self.dt, mu=self.mu)
             else:
-                # Propagate to the burn, add dv, propagate the rest; dv is constant, so the
-                # Jacobian is the chained state transition matrix.
-                tau = float(control[3])
-                x1, stm = TwoBodyOrbit(x, self.mu).propagate_with_stm(tau)
-                x1 = x1.copy()
-                x1[3:] += control[:3]
-                if tau < self.dt:
-                    x1, stm2 = TwoBodyOrbit(x1, self.mu).propagate_with_stm(self.dt - tau)
-                    stm = stm2 @ stm
-                self._cache = (x1, stm)
+                self._cache = propagate_burn_step_with_stm(x, self.dt, control[:3], float(control[3]), mu=self.mu)
             self._cache_key = key
         return self._cache
 
@@ -176,7 +167,7 @@ def simulate(
     truth[0] = x
     for k in range(1, n_steps):
         gust = rng.normal(0.0, accel_noise_std, size=3)
-        x = TwoBodyOrbit(x, mu).propagate(dt) + m.Gamma @ gust
+        x = propagate_burn_step(x, dt, mu=mu) + m.Gamma @ gust
         truth[k] = x
     return OrbitRun(
         t=dt * np.arange(n_steps),

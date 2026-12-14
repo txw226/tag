@@ -5,9 +5,9 @@ Each satellite follows the orbit sim (:mod:`tag.filtering.sims.orbit`): state ``
 :class:`~tag.filtering.sensors.GnssPosition` fix. All satellites share one time grid, the acceleration noise and the
 fix settings, and one :class:`~tag.filtering.sims.orbit.OrbitModel`.
 
-A satellite's truth steps with the orbit model's control transition (``model.f(x, u)``): through any manoeuvre in
-the step (a RIC Δv rotated to ECI with the true pre-burn state), then the step's noise kick ``Gamma @ a`` at the end,
-so the truth and a filter told about the manoeuvre model a burn step identically. A manoeuvre on a grid time is in the
+A satellite's truth steps with :func:`~tag.propagation.propagate_burn_step`, the same propagation as the orbit model's
+control transition (``model.f(x, u)``): through any manoeuvre in the step (a RIC Δv rotated to ECI with the true
+pre-burn state), then the step's noise kick ``Gamma @ a`` at the end, so the truth and a filter told about the manoeuvre model a burn step identically. A manoeuvre on a grid time is in the
 step ending there (``tau = dt``), so that row is post-burn; one at time zero is applied to row 0. A satellite may burn
 at most once per step, the control model's limit. Each satellite draws its noise from its own child of ``rng.spawn``,
 so adding a satellite doesn't change another's truth or fixes.
@@ -29,7 +29,15 @@ from numpy.typing import ArrayLike, NDArray
 
 from tag.filtering.kalman import ExtendedKalmanFilter
 from tag.filtering.sims.orbit import OrbitModel, _make_orbit_filter, make_model
-from tag.propagation import EARTH_MU, Ephemeris, Manoeuvre, Satellite, TwoBodyOrbit, check_manoeuvre_times
+from tag.propagation import (
+    EARTH_MU,
+    Ephemeris,
+    Manoeuvre,
+    Satellite,
+    TwoBodyOrbit,
+    check_manoeuvre_times,
+    propagate_burn_step,
+)
 from tag.propagation.epoch import calendar_epoch_utc
 
 __all__ = ["FormationRun", "make_filter", "simulate"]
@@ -181,10 +189,12 @@ def _true_states(
     states[0] = x
     for k in range(1, t.size):
         gust = rng.normal(0.0, accel_noise_std, size=3)
-        u = None
         if k in by_step:
             u = controls[k - 1] = _control_row(model, x, t[k - 1], t[k], by_step[k])
-        x = model.f(x, u) + model.Gamma @ gust
+            x = propagate_burn_step(x, model.dt, u[:3], float(u[3]), mu=model.mu)
+        else:
+            x = propagate_burn_step(x, model.dt, mu=model.mu)
+        x = x + model.Gamma @ gust
         states[k] = x
     return states, controls
 

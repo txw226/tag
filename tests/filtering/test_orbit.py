@@ -12,6 +12,7 @@ from tag.propagation import (
     Manoeuvre,
     TwoBodyOrbit,
     keplerian_to_cartesian,
+    propagate_burn_step_with_stm,
 )
 
 DT = 10.0  # s
@@ -270,24 +271,24 @@ def test_bad_control_raises(u, match):
 def test_transition_and_jacobian_share_one_propagation_keyed_on_the_control(monkeypatch):
     import tag.filtering.sims.orbit as orbit_module
 
-    constructed = []
+    propagations = []
 
-    def counting_orbit(*args):
-        constructed.append(args)
-        return TwoBodyOrbit(*args)
+    def counting_propagate(*args, **kwargs):
+        propagations.append(args)
+        return propagate_burn_step_with_stm(*args, **kwargs)
 
-    monkeypatch.setattr(orbit_module, "TwoBodyOrbit", counting_orbit)
+    monkeypatch.setattr(orbit_module, "propagate_burn_step_with_stm", counting_propagate)
     m = make_model(DT, ACCEL_STD, POS_STD)
     u = np.append(DV, 0.5 * DT)
     x_manoeuvre = m.f(LEO, u)
-    per_propagation = len(constructed)  # two orbits: before and after the burn
+    assert len(propagations) == 1
     m.F_jac(LEO, u)
-    assert len(constructed) == per_propagation
+    assert len(propagations) == 1
     # A different control, or none, is a new propagation with a different result.
     u2 = np.append(DV, 0.25 * DT)
     assert not np.array_equal(m.f(LEO, u2), x_manoeuvre)
-    assert len(constructed) == 2 * per_propagation
+    assert len(propagations) == 2
     m.F_jac(LEO, u2)
-    assert len(constructed) == 2 * per_propagation
+    assert len(propagations) == 2
     assert not np.array_equal(m.f(LEO), x_manoeuvre)
-    assert len(constructed) == 2 * per_propagation + 1
+    assert len(propagations) == 3
