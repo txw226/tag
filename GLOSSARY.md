@@ -180,6 +180,18 @@ _Avoid_: Judge, reward function (one thing the referee computes)
 The time an estimate or measurement describes, as opposed to when it was made or received.
 _Avoid_: Timestamp (ambiguous between the two), age
 
+**Base tick**:
+The mission's one time step, set explicitly: time is an integer count of base ticks, and every period (sensor, wake, log) is a whole multiple of it.
+_Avoid_: Time step on its own (ambiguous with a filter's predict interval), frame, sim step
+
+**Initial knowledge**:
+A flight software's starting estimate and covariance of one satellite, drawn by the world from the truth at reset and handed over across the boundary.
+_Avoid_: Prior (the filter's predicted state at any step), initial guess
+
+**Log grid**:
+The times a mission log is kept at: every log period from t = 0. Truth is sampled there, and an estimate lands on the row of its time of validity.
+_Avoid_: Output grid, sample times
+
 **White-noise acceleration**:
 The truth's unmodelled forces: a continuous random acceleration with spectral density q per axis (km²/s³), so the velocity variance grows by q every second whatever the step. The truth draws its exact position/velocity kick per base tick and a filter's process noise over any interval follows from the same q.
 _Avoid_: Gusts (the projectile sims' piecewise-constant acceleration, which depends on the step), process noise (the filter's model of it)

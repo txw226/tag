@@ -128,8 +128,11 @@ class KalmanFilterBase:
         self.x, self.P = x, P
         return UpdateOutcome.ABSORBED
 
-    def _end_step(self, outcomes: list[UpdateOutcome], k: int | None = None) -> None:
-        """Advance the lock-out counter with one step's update outcomes; raise past the limit."""
+    def end_step(self, outcomes: list[UpdateOutcome], k: int | None = None) -> None:
+        """Advance the lock-out counter with one step's update outcomes; raise past the limit.
+
+        ``step``, ``filter`` and ``filter_sensors`` call it; a caller driving ``predict`` and ``update`` itself
+        calls it once after each predict's updates (an empty list: no measurement, the counter is left)."""
         if UpdateOutcome.ABSORBED in outcomes:
             self.consecutive_unabsorbed = 0
         elif any(o in _UNABSORBED for o in outcomes):
@@ -152,7 +155,7 @@ class KalmanFilterBase:
         """One predict (over ``dt``, if the filter supports it) + update cycle, counted towards lock-out."""
         self.predict(u, dt)
         outcome = self.update(z)
-        self._end_step([outcome])
+        self.end_step([outcome])
         return outcome
 
     def filter(self, zs: ArrayLike, us: ArrayLike | None = None) -> FilterResult:
@@ -181,6 +184,6 @@ class KalmanFilterBase:
             out.x_post[k], out.P_post[k] = self.x, self.P
             out.skipped[k, 0] = outcome is UpdateOutcome.SKIPPED
             out.rejected[k, 0] = outcome is UpdateOutcome.REJECTED
-            self._end_step([outcome], k)
+            self.end_step([outcome], k)
             out.unabsorbed_run[k] = self.consecutive_unabsorbed
         return out
