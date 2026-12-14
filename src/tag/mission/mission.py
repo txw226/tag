@@ -2,8 +2,8 @@
 
 One tick, k -> k + 1, in fixed phases:
 
-1. execute: the world carries out the commanded manoeuvres in (t_k, t_{k+1}] at their exact times and steps every
-   satellite's truth to t_{k+1};
+1. execute: the world carries out the commanded manoeuvres in (t_k, t_{k+1}] at their exact times (with execution
+   errors, if modelled) and steps every satellite's truth to t_{k+1};
 2. measure: the sensors due at k + 1 measure the truth snapshot, and each measurement is buffered for its observer;
 3. flight software: each one due at k + 1 steps on its buffered measurements; outputs are held back;
 4. commit and record: the command lists go to the world and the recorder logs truth and reports (a referee
@@ -34,7 +34,7 @@ from tag.mission.clock import Clock
 from tag.mission.recorder import MissionLog, Recorder
 from tag.mission.sensors import TrueSensor
 from tag.mission.world import World
-from tag.propagation import EARTH_MU, Satellite
+from tag.propagation import EARTH_MU, ExecutionErrorModel, Satellite
 
 __all__ = ["Mission", "Scenario"]
 
@@ -46,7 +46,8 @@ class Scenario:
     """Everything the world needs to start: the calendar ``epoch`` (t = 0), the ``base_tick`` and ``t_max`` (s, a
     whole multiple of it), each satellite's ECI state at t = 0 (order kept), the truth's white-noise acceleration
     ``accel_psd`` (km^2/s^3 per axis), the true ``sensors``, and ``initial_knowledge``: the covariance (6, 6) of
-    each (owner, target) initial knowledge the world draws at reset."""
+    each (owner, target) initial knowledge the world draws at reset. ``execution_error`` is the true scatter of every
+    executed manoeuvre about its command (None, the default: executed exactly as commanded)."""
 
     epoch: datetime
     base_tick: float
@@ -56,6 +57,7 @@ class Scenario:
     sensors: Sequence[TrueSensor] = ()
     initial_knowledge: Mapping[tuple[Satellite, Satellite], ArrayLike] = field(default=_NONE)
     mu: float = EARTH_MU
+    execution_error: ExecutionErrorModel | None = None
 
 
 class Mission:
@@ -82,7 +84,13 @@ class Mission:
         seed = rng.spawn(1)[0].bit_generator.seed_seq
         assert isinstance(seed, np.random.SeedSequence)
         self.world = world = World(
-            clock, scenario.initial_states, scenario.accel_psd, scenario.sensors, seed, scenario.mu
+            clock,
+            scenario.initial_states,
+            scenario.accel_psd,
+            scenario.sensors,
+            seed,
+            scenario.mu,
+            scenario.execution_error,
         )
         self.flight_software = tuple(flight_software)
         owners = [fsw.satellite for fsw in self.flight_software]

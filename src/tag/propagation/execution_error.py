@@ -57,12 +57,12 @@ class ExecutionErrorModel:
     def execute(self, dv: npt.ArrayLike, rng: np.random.Generator) -> F64:
         """The executed Δv (3,) for the commanded ``dv``: the magnitude scaled by 1 + ``magnitude_std``·n₀ and the
         direction tilted by the angle ``pointing_std``·|(n₁, n₂)| toward (n₁, n₂) in a plane basis across the burn.
-        Always draws three standard normals from ``rng`` (a zero ``dv`` stays zero)."""
+        Always draws three standard normals from ``rng``; a zero ``dv`` or zero scatter returns ``dv`` exactly."""
         dv = _dv(dv)
         n = rng.standard_normal(3)
         norm = float(np.linalg.norm(dv))
-        if norm == 0.0:
-            return np.zeros(3)
+        if norm == 0.0 or self.magnitude_std == self.pointing_std == 0.0:
+            return dv.copy()
         u = dv / norm
         # Any orthonormal basis across u will do (the tilt is isotropic): start from the axis least along u.
         e1 = np.cross(u, np.eye(3)[int(np.argmin(np.abs(u)))])
