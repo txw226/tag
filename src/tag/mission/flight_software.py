@@ -21,7 +21,7 @@ from tag.mission.boundary import Estimate, FlightSoftwareInput, FlightSoftwareOu
 from tag.mission.clock import Clock
 from tag.mission.navigation import ColdStart, OrbitTracker
 from tag.mission.schedule import CommandSchedule
-from tag.propagation import Manoeuvre, ManoeuvrePlan, Satellite, TwoBodyOrbit
+from tag.propagation import Manoeuvre, ManoeuvrePlan, Satellite, TwoBodyOrbit, propagate_burn_step
 
 __all__ = ["OpenLoopFlightSoftware", "Planner", "PlanningFlightSoftware"]
 
@@ -93,6 +93,13 @@ class OpenLoopFlightSoftware:
 
     def guidance(self, inputs: FlightSoftwareInput, estimate: Estimate | None) -> None:
         """Decide at a wake, after navigation: queue, cancel or replan on :attr:`schedule`. Does nothing here."""
+
+    def _recommand(self) -> tuple[Manoeuvre, ...]:
+        """Emit the pending manoeuvres again between wakes, after a decision changed :attr:`schedule` (the
+        commands the tracker is told about at the next wake), RIC ones pointed with the tracker's current estimate of
+        the satellite, which must be valid at the schedule's now (a wake, or tick 0)."""
+        self._commanded = self.schedule.commands(self.tracker.state_of(self._satellite))
+        return self._commanded
 
     def step(self, inputs: FlightSoftwareInput) -> FlightSoftwareOutput:
         known = {self._satellite: self._commanded} if self.manoeuvres_known else {}
@@ -174,9 +181,7 @@ class PlanningFlightSoftware(OpenLoopFlightSoftware):
         for m in self.schedule.commands(estimate.x):  # its own pending burns before departure, in ECI
             if m.t > self.depart_at:
                 break
-            own = TwoBodyOrbit(own, mu).propagate(m.t - t)
-            own[3:] += m.dv
-            t = m.t
+            own, t = propagate_burn_step(own, m.t - t, m.dv, m.t - t, mu=mu), m.t
         own = TwoBodyOrbit(own, mu).propagate(self.depart_at - t)
         target_x = TwoBodyOrbit(np.array(target.x), mu).propagate(self.depart_at - inputs.t)
         self.planned_from = (read_only(own), read_only(target_x))

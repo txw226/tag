@@ -120,6 +120,16 @@ class KalmanFilterBase:
     accept_posterior: AcceptPosterior | None = None
     max_consecutive_unabsorbed: int | None = None
     consecutive_unabsorbed: int = 0
+    y: NDArray | None = None  # innovation of the last update (kept for a rejected one)
+    S: NDArray | None = None  # its covariance
+
+    @property
+    def nis(self) -> float:
+        """Normalized innovation squared yᵀS⁻¹y of the last update that had a measurement (kept for a rejected
+        one; a skipped update leaves it unchanged), NaN before any."""
+        if self.y is None or self.S is None:
+            return float("nan")
+        return float(self.y @ np.linalg.solve(self.S, self.y))
 
     def _init_acceptance(
         self, accept_posterior: AcceptPosterior | None, max_consecutive_unabsorbed: int | None

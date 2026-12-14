@@ -1,8 +1,9 @@
 """The recorder: a passive observer of the mission loop, writing the mission log on one log grid.
 
 Called by the loop only, never by a flight software. Truth is sampled on every log-grid tick; a flight software's
-estimates are stored at their time of validity, which must be on the log grid, and stay NaN on every other row
-(never filled in by propagation). Buffers are preallocated numpy arrays per channel.
+estimates are stored at their time of validity when it is on the log grid (a log period coarser than the wakes
+keeps only the wakes on it) and stay NaN on every other row (never filled in by propagation); every update is
+kept, at its own time. Buffers are preallocated numpy arrays per channel.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from tag.filtering.kalman import UpdateOutcome
 from tag.mission._frozen import F64, read_only
 from tag.mission.boundary import FlightSoftwareOutput, UpdateRecord
 from tag.mission.clock import Clock
+from tag.mission.world import CarriedOutManoeuvre
 from tag.propagation import Ephemeris, Manoeuvre, Satellite
 
 __all__ = ["FilterLog", "MissionLog", "Recorder", "Recording"]
@@ -39,11 +41,19 @@ class FilterLog:
     nis: F64
 
     @property
+    def skipped(self) -> NDArray[np.bool_]:
+        """(M,) bool: the updates that were skipped, a measurement reported as NaN (read-only)."""
+        return self._mask(UpdateOutcome.SKIPPED)
+
+    @property
     def rejected(self) -> NDArray[np.bool_]:
         """(M,) bool: the updates that were rejected (read-only)."""
-        rejected = np.array([o is UpdateOutcome.REJECTED for o in self.outcome], dtype=bool)
-        rejected.flags.writeable = False
-        return rejected
+        return self._mask(UpdateOutcome.REJECTED)
+
+    def _mask(self, outcome: UpdateOutcome) -> NDArray[np.bool_]:
+        mask = np.array([o is outcome for o in self.outcome], dtype=bool)
+        mask.flags.writeable = False
+        return mask
 
 
 @dataclass(frozen=True, eq=False)
@@ -105,23 +115,21 @@ class Recorder:
             self._truth[:, row] = states
             self._rows = max(self._rows, row + 1)
 
-    def record_manoeuvre(self, satellite: Satellite, commanded: Manoeuvre, executed: Manoeuvre) -> None:
-        """A manoeuvre the world carried out for ``satellite``: as commanded and as executed."""
+    def record_manoeuvre(self, manoeuvre: CarriedOutManoeuvre) -> None:
+        """A manoeuvre the world carried out, as commanded and as executed."""
         if not self._truth_on:
             return
-        self._manoeuvres[satellite].append((commanded, executed))
+        self._manoeuvres[manoeuvre.satellite].append((manoeuvre.commanded, manoeuvre.executed))
 
     def record_output(self, owner: Satellite, output: FlightSoftwareOutput) -> None:
-        """``owner``'s report from one wake. Raises ``ValueError`` for an estimate off the log grid (when recorded)."""
+        """``owner``'s report from one wake. An estimate whose time of validity is off the log grid (a log period
+        coarser than the wakes) isn't logged; its updates always are."""
         if not self._filters_on:
             return
         for estimate in output.estimates:
             row = self._row(estimate.k)
             if row is None:
-                raise ValueError(
-                    f"{owner.name}'s estimate of {estimate.target.name} at t = {estimate.t} s is not on the log grid "
-                    f"(every {self.clock.interval(0, self.log_ticks)} s)"
-                )
+                continue
             channel = self._channel((owner, estimate.target))
             channel.x[row], channel.P[row] = estimate.x, estimate.P
             channel.unabsorbed_run[row] = estimate.unabsorbed_run

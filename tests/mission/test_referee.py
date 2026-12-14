@@ -49,8 +49,9 @@ def _flight_software(sat: Satellite, manoeuvres=()) -> OpenLoopFlightSoftware:
 class RangeReferee:
     """Rewards each satellite with minus the true chief-deputy range (km); terminates the deputy within ``within``."""
 
-    def __init__(self, within: float = 0.0) -> None:
+    def __init__(self, within: float = 0.0, scoring_period: float | None = None) -> None:
         self.within = within
+        self.scoring_period = scoring_period
         self.inputs: list[RefereeInput] = []
         self.reset_truth: np.ndarray | None = None
 
@@ -93,22 +94,88 @@ def test_the_referee_scores_every_tick_from_truth_and_t_max_is_a_truncation():
     assert not referee.inputs[-1].truth.flags.writeable
 
 
-def test_with_idle_tick_skipping_the_referee_scores_the_ticks_the_mission_lands_on():
-    referee = RangeReferee()
-    mission = Mission(_scenario(), [_flight_software(CHIEF)], np.random.default_rng(1), referee=referee)
+def _scored(skip_idle: bool, scoring_period: float | None, seed: int = 1):
+    referee = RangeReferee(scoring_period=scoring_period)
+    manoeuvres = [Manoeuvre(23.5, [0.0, 1e-3, 0.0])]
+    fsw = [_flight_software(CHIEF, manoeuvres=manoeuvres), _flight_software(DEPUTY)]
+    mission = Mission(_scenario(), fsw, np.random.default_rng(seed), referee=referee, skip_idle=skip_idle)
     scores = []
     while not mission.done:
-        scores.append(mission.step())
-    assert [i.k for i in referee.inputs] == list(range(5, 61, 5))  # GNSS every 5 s, wakes every 10 s
-    assert [i.k_from for i in referee.inputs] == list(range(0, 56, 5))  # each score covers (k_from, k]
-    assert [s.truncations[CHIEF] for s in scores] == [False] * 11 + [True]
+        score = mission.step()
+        scores.append((mission.world.k, score))
+    return referee, scores
+
+
+def _summary(referee: RangeReferee) -> list:
+    return [
+        (
+            i.k,
+            i.k_from,
+            i.truth.tolist(),
+            [(sat, c.t, e.dv.tolist()) for sat, c, e in i.executed],
+            {sat: [o.estimates[0].k for o in outs] for sat, outs in i.outputs.items()},
+        )
+        for i in referee.inputs
+    ]
+
+
+@pytest.mark.parametrize("scoring_period", [None, 1.0, 7.0, 30.0])
+def test_the_referee_scores_identically_with_idle_tick_skipping_on_and_off(scoring_period):
+    on, on_scores = _scored(True, scoring_period)
+    off, off_scores = _scored(False, scoring_period)
+    assert _summary(on) == _summary(off)
+    scored = [i.k for i in on.inputs]
+    for scores in (on_scores, off_scores):
+        # Only the scored ticks carry rewards, so rewards summed over any run of steps agree too.
+        assert [k for k, s in scores if s is not None and any(s.rewards.values())] == scored
+
+
+def test_by_default_the_referee_scores_every_base_tick_even_when_idle_ticks_are_skipped():
+    referee, _ = _scored(True, None)
+    assert [i.k for i in referee.inputs] == list(range(1, 61))
+    assert [i.k_from for i in referee.inputs] == list(range(60))
+
+
+def test_a_coarse_scoring_period_scores_its_ticks_and_the_last_covering_the_ticks_since_the_previous_score():
+    referee, scores = _scored(True, 7.0)
+    assert [i.k for i in referee.inputs] == [7, 14, 21, 28, 35, 42, 49, 56, 60]
+    assert [i.k_from for i in referee.inputs] == [0, 7, 14, 21, 28, 35, 42, 49, 56]
+    # What the loop added in (k_from, k]: the burn at 23.5 s, and the reports of every wake in the period.
+    assert [[c.t for _, c, _ in i.executed] for i in referee.inputs] == [[], [], [], [23.5], [], [], [], [], []]
+    assert [[o.estimates[0].k for o in i.outputs.get(CHIEF, ())] for i in referee.inputs] == [
+        [],
+        [10],
+        [20],
+        [],
+        [30],
+        [40],
+        [],
+        [50],
+        [60],
+    ]
+    # A tick the mission lands on without scoring (a GNSS sample, a wake) has an empty score: reward 0.
+    landed = {k: s for k, s in scores}
+    assert landed[5] == Score(
+        rewards={CHIEF: 0.0, DEPUTY: 0.0},
+        terminations={CHIEF: False, DEPUTY: False},
+        truncations={CHIEF: False, DEPUTY: False},
+    )
+    assert landed[60].truncations == {CHIEF: True, DEPUTY: True}
+
+
+def test_a_bad_scoring_period_is_a_value_error():
+    with pytest.raises(ValueError, match="scoring period"):
+        Mission(_scenario(), [], np.random.default_rng(0), referee=RangeReferee(scoring_period=1.5))
 
 
 def test_a_decision_period_is_never_skipped():
-    referee = RangeReferee()
+    referee = RangeReferee(scoring_period=60.0)
     mission = Mission(_scenario(), [], np.random.default_rng(1), referee=referee, decision_period=7.0, log_period=30.0)
-    mission.run()
-    assert [i.k for i in referee.inputs] == [5, 7, 10, 14, 15, 20, 21, 25, 28, 30, 35, 40, 42, 45, 49, 50, 55, 56, 60]
+    landed = []
+    while not mission.done:
+        mission.step()
+        landed.append(mission.world.k)
+    assert landed == [5, 7, 10, 14, 15, 20, 21, 25, 28, 30, 35, 40, 42, 45, 49, 50, 55, 56, 60]
 
 
 def test_the_referee_sees_this_ticks_executed_manoeuvres_and_flight_software_reports():
@@ -122,7 +189,7 @@ def test_the_referee_sees_this_ticks_executed_manoeuvres_and_flight_software_rep
     assert sat == CHIEF and commanded.t == done.t == 25.0
     woke = [i.k for i in referee.inputs if CHIEF in i.outputs]
     assert woke == list(range(10, 61, 10))
-    assert all(i.outputs[CHIEF].estimates[0].k == i.k for i in referee.inputs if CHIEF in i.outputs)
+    assert all([o.estimates[0].k for o in i.outputs[CHIEF]] == [i.k] for i in referee.inputs if CHIEF in i.outputs)
 
 
 def test_terminations_come_from_the_referee():

@@ -15,6 +15,7 @@ Truth is kept as one (S, 6) array, so stepping it is a function of arrays (a bat
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -36,7 +37,16 @@ from tag.propagation import (
     propagate_many,
 )
 
-__all__ = ["World"]
+__all__ = ["CarriedOutManoeuvre", "World"]
+
+
+class CarriedOutManoeuvre(NamedTuple):
+    """A manoeuvre the world carried out for ``satellite``: as ``commanded`` (ECI, pointed onboard) and as
+    ``executed`` (the same object without an execution-error model)."""
+
+    satellite: Satellite
+    commanded: Manoeuvre
+    executed: Manoeuvre
 
 
 class World:
@@ -130,18 +140,18 @@ class World:
         """The first tick after the current one at which a sensor samples or a commanded manoeuvre's step ends
         (None if neither ever happens)."""
         k = self.k
-        ticks = [(k // every + 1) * every for every in self._sensor_ticks]
+        ticks = [self.clock.next_multiple(k, every) for every in self._sensor_ticks]
         ticks += [min(commands) for commands in self._commands if commands]
         return min(ticks, default=None)
 
-    def advance(self, ticks: int = 1) -> tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...]:
+    def advance(self, ticks: int = 1) -> tuple[CarriedOutManoeuvre, ...]:
         """Step every satellite's truth ``ticks`` base ticks, from tick k to k + ``ticks``, one tick at a time:
         two-body over the base tick through any commanded manoeuvre in (t_j, t_{j+1}] at its exact offset, plus
         that tick's noise kick. The kicks of all ``ticks`` ticks are drawn at once (equal to drawing them tick by
         tick, so the result doesn't depend on how the ticks are grouped); every stretch of ticks without a burn is
         stepped in one compiled call (:func:`~tag.propagation.propagate_kicked`), and a tick with a burn
         propagates its burning satellites through :func:`~tag.propagation.propagate_burn_step`. Returns
-        ``(satellite, commanded, executed)`` for each manoeuvre carried out, in time order (executed = commanded,
+        a :class:`CarriedOutManoeuvre` for each manoeuvre carried out, in time order (executed = commanded,
         the same object, without an execution-error model; otherwise an ECI manoeuvre at the same time drawn from
         the satellite's own execution stream, only when it burns)."""
         normals = np.empty((len(self.satellites), ticks, 6))
@@ -171,7 +181,7 @@ class World:
                             command.t, self.execution_error.execute(command.dv, self._execution_rngs[i])
                         )
                     x[i] = propagate_burn_step(self._states[i], dt, executed.dv, tau, mu=self.mu)
-                    done.append((self.satellites[i], command, executed))
+                    done.append(CarriedOutManoeuvre(self.satellites[i], command, executed))
             self._states = x + kicks[k - 1 - start]
             self.k = k
         return tuple(done)

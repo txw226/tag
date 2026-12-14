@@ -40,17 +40,42 @@ class UnitSlip:
         return 1000.0 * z if self._calls == self.at else z
 
 
-def fly(rng: np.random.Generator, *, q_scale: float = 1.0, outlier_tick: int | None = None, t_max: float = T_MAX):
+class Dropout:
+    """A true GNSS sensor that reports no fix (NaN) on its ``at``-th call, as a receiver losing lock would."""
+
+    def __init__(self, inner: GnssSensor, at: int) -> None:
+        self.inner, self.at, self._calls = inner, at, 0
+        self.name, self.observer, self.target, self.period = inner.name, inner.observer, inner.target, inner.period
+
+    def measure(self, observer_state, target_state, rng):
+        self._calls += 1
+        z = self.inner.measure(observer_state, target_state, rng)
+        return np.full(3, np.nan) if self._calls == self.at else z
+
+
+def fly(
+    rng: np.random.Generator,
+    *,
+    q_scale: float = 1.0,
+    outlier_tick: int | None = None,
+    t_max: float = T_MAX,
+    dropout_tick: int | None = None,
+):
     """One run: the world draws the flight software's initial knowledge from N(truth, P0) at t = 0; its EKF assumes
-    process noise ``q_scale`` × the truth's."""
+    process noise ``q_scale`` × the truth's; ``outlier_tick`` plants a corrupt fix, ``dropout_tick`` a missing one."""
     gnss = GnssSensor("gnss", SAT, period=DT, std=POS_STD)
+    sensor: GnssSensor | UnitSlip | Dropout = gnss
+    if outlier_tick is not None:
+        sensor = UnitSlip(gnss, outlier_tick)
+    if dropout_tick is not None:
+        sensor = Dropout(gnss, dropout_tick)
     scenario = Scenario(
         epoch=EPOCH,
         base_tick=DT,
         t_max=t_max,
         initial_states={SAT: LEO},
         accel_psd=ACCEL_PSD,
-        sensors=(gnss if outlier_tick is None else UnitSlip(gnss, outlier_tick),),
+        sensors=(sensor,),
         initial_knowledge={(SAT, SAT): P0},
     )
     model = make_orbit_model(DT, q_scale * ACCEL_PSD, POS_STD)
@@ -112,6 +137,19 @@ def test_planted_outlier_is_a_rejected_update_and_the_filter_recovers():
         after.append(e[OUTLIER_TICK:])  # e[i] is at log row i + 1
     lo, hi = POST_OUTLIER_NEES_BOUNDS
     assert lo < np.concatenate(after).mean() < hi
+
+
+def test_a_fix_reported_as_nan_is_a_skipped_update_in_the_filter_log():
+    log = fly(np.random.default_rng(3), t_max=100.0, dropout_tick=4)
+    stats = log.filters[(SAT, SAT)]
+    np.testing.assert_array_equal(stats.t[stats.skipped], [40.0])
+    assert not stats.skipped.flags.writeable and not stats.rejected.any()
+    assert np.isnan(stats.nis[3]) and np.isfinite(np.delete(stats.nis, 3)).all()
+    # Skipped: the estimate at the dropout is the prediction from the wake before it, and the filter carries on.
+    x = log.estimates[(SAT, SAT)].eci_states
+    np.testing.assert_array_equal(x[4], make_orbit_model(DT, ACCEL_PSD, POS_STD).f(x[3], None, DT))
+    assert np.isfinite(x[1:]).all()  # row 0 (t = 0) is before the first wake
+    assert stats.unabsorbed_run[4] == 0
 
 
 def test_process_noise_matches_the_truth_kicks():

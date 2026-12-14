@@ -17,7 +17,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from tag.mission.clock import Clock
-from tag.propagation import EARTH_MU, Manoeuvre, ManoeuvrePlan, TwoBodyOrbit, check_manoeuvre_times
+from tag.propagation import EARTH_MU, Manoeuvre, ManoeuvrePlan, check_manoeuvre_times, propagate_burn_step
 
 __all__ = ["CommandSchedule", "check_commands"]
 
@@ -111,9 +111,8 @@ class CommandSchedule:
         state, t = np.array(estimate, dtype=float), self.clock.time(self._now)
         out = []
         for m in self._pending:
-            pre = TwoBodyOrbit(state, self.mu).propagate(m.t - t)
-            dv = m.dv_eci(pre)
+            dt = m.t - t
+            dv = m.dv_eci(propagate_burn_step(state, dt, mu=self.mu))
             out.append(m if m.frame == "eci" else Manoeuvre(m.t, dv))
-            state, t = pre, m.t
-            state[3:] += dv
+            state, t = propagate_burn_step(state, dt, dv, dt, mu=self.mu), m.t
         return tuple(out)

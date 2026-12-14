@@ -1,4 +1,5 @@
-"""Onboard navigation: a flight software's filter on its targets, fed the timestamped measurements of its wakes.
+"""Onboard navigation: a flight software's filter on its targets, fed the measurements of its wakes (each with its time
+of validity).
 
 An :class:`OrbitTracker` runs one orbit EKF (:mod:`tag.filtering.models`) on its targets with the flight software's
 own assumed sensor models, looked up by sensor name. With several targets (e.g. a deputy and the chief it measures)
@@ -27,10 +28,13 @@ from tag.filtering.kalman import ExtendedKalmanFilter, UpdateOutcome
 from tag.filtering.kalman.extended import MeasurementModel
 from tag.filtering.models import (
     OrbitModel,
+    block_diag,
     make_joint_orbit_filter_from,
     make_orbit_filter,
     make_orbit_filter_from,
+    orbit_block,
 )
+from tag.mission._frozen import F64, read_only
 from tag.mission.boundary import Estimate, InitialKnowledge, Measurement, UpdateRecord
 from tag.mission.clock import Clock
 from tag.propagation import Manoeuvre, Satellite
@@ -120,12 +124,17 @@ class OrbitTracker:
         if len(given) == 1:
             self.filter = make_orbit_filter_from(self.model, given[0].x, given[0].P, self.max_consecutive_unabsorbed)
         else:
-            P0 = np.zeros((6 * len(given), 6 * len(given)))
-            for i, g in enumerate(given):
-                P0[6 * i : 6 * i + 6, 6 * i : 6 * i + 6] = g.P
+            P0 = block_diag(*(g.P for g in given))
             x0 = np.concatenate([g.x for g in given])
             self.filter = make_joint_orbit_filter_from(self.model, x0, P0, self.max_consecutive_unabsorbed)
         self._k = given[0].k
+
+    def state_of(self, target: Satellite) -> F64 | None:
+        """The filter's current estimate of ``target`` (6,), read-only, valid at the tick it last processed to (a
+        wake, or the initial knowledge's); None before a cold start's first fix."""
+        if self.filter is None:
+            return None
+        return read_only(self.filter.x[orbit_block(self._block[target])])
 
     def _tracks(self, m: Measurement) -> bool:
         """Whether the filter uses ``m``: its target is tracked (and so is its observer, for a relative one)."""
@@ -190,8 +199,8 @@ class OrbitTracker:
                 target=sat,
                 k=k,
                 t=t,
-                x=x[6 * i : 6 * i + 6],
-                P=P[6 * i : 6 * i + 6, 6 * i : 6 * i + 6],
+                x=x[orbit_block(i)],
+                P=P[orbit_block(i), orbit_block(i)],
                 unabsorbed_run=self.filter.consecutive_unabsorbed,
             )
             for i, sat in enumerate(self.targets)
@@ -228,15 +237,14 @@ class OrbitTracker:
             blocks = (
                 [self._block[m.target]] if m.observer == m.target else [self._block[m.observer], self._block[m.target]]
             )
-            index = np.concatenate([np.arange(6 * b, 6 * b + 6) for b in blocks])
+            index = np.r_[tuple(orbit_block(b) for b in blocks)]
             self._embedded[key] = _Embedded(model, index, 6 * len(self.targets))
         return self._embedded[key]
 
     def _update(self, m: Measurement) -> tuple[UpdateOutcome, float]:
         assert self.filter is not None
-        outcome = self.filter.update(m.z, self._model_of(m))
+        z = None if np.isnan(m.z).any() else m.z  # a measurement reported as NaN (no fix) is skipped
+        outcome = self.filter.update(z, self._model_of(m))
         if outcome is UpdateOutcome.SKIPPED:
             return outcome, float("nan")
-        y, S = self.filter.y, self.filter.S
-        assert y is not None and S is not None
-        return outcome, float(y @ np.linalg.solve(S, y))
+        return outcome, self.filter.nis

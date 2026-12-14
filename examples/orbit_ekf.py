@@ -9,24 +9,28 @@ carries on instead of failing at the next predict.
 
 The mission starts at the calendar epoch 2026-12-11 12:00 UTC; times are shown in UTC.
 
-Run:  uv run python examples/filtering/orbit_ekf.py [--seed N] [--outlier-step K] [--no-show]
-Writes examples/filtering/out/orbit_ekf.html.
+Run:  uv run python examples/orbit_ekf.py [--seed N] [--outlier-step K] [--no-show]
+Writes examples/out/orbit_ekf.html.
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import plotly.graph_objects as go
-from _plotting import band, chi2_bounds, nees, rmse
 from plotly.subplots import make_subplots
 
 from tag.filtering.models import make_orbit_model
 from tag.mission import GnssSensor, Mission, OpenLoopFlightSoftware, Scenario
 from tag.propagation import EARTH_MU, Satellite, TwoBodyOrbit, keplerian_to_cartesian
+
+# The shared plotting helpers live with the filtering examples.
+sys.path.insert(0, str(Path(__file__).parent / "filtering"))
+from _plotting import band, chi2_bounds, nees, rmse
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)  # calendar epoch of the mission (t = 0)
 DT = 10.0  # s: base tick, one fix every 10 s, and the flight software wakes at each

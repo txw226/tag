@@ -144,6 +144,29 @@ def test_estimates_are_logged_at_their_time_of_validity_and_nan_between_wakes():
     np.testing.assert_array_equal(log.filters[(SAT, SAT)].t, log.t[1:])  # every update, at its own time
 
 
+def test_a_log_period_coarser_than_the_wakes_logs_the_estimates_of_wakes_on_the_log_grid_only():
+    def run(log_period: float):
+        mission = Mission(
+            _scenario(accel_psd=ACCEL_PSD, gnss_std=POS_STD),
+            [_flight_software(wake_period=10.0)],
+            np.random.default_rng(4),
+            log_period=log_period,
+        )
+        return mission.run()
+
+    fine, coarse = run(10.0), run(25.0)
+    np.testing.assert_array_equal(coarse.t, np.arange(0.0, 601.0, 25.0))
+    on_wakes = coarse.t % 10.0 == 0.0  # t = 50, 100, ...: a wake on the log grid
+    estimate, wakes = coarse.estimates[(SAT, SAT)], fine.estimates[(SAT, SAT)]
+    rows = np.searchsorted(fine.t, coarse.t[on_wakes][1:])
+    np.testing.assert_array_equal(estimate.eci_states[on_wakes][1:], wakes.eci_states[rows])
+    np.testing.assert_array_equal(estimate.covariances[on_wakes][1:], wakes.covariances[rows])
+    assert np.isnan(estimate.eci_states[~on_wakes]).all()  # never filled in by propagation
+    assert np.isnan(coarse.filters[(SAT, SAT)].unabsorbed_run[~on_wakes]).all()
+    # Every update is kept, at its own time.
+    np.testing.assert_array_equal(coarse.filters[(SAT, SAT)].t, fine.filters[(SAT, SAT)].t)
+
+
 def test_a_wake_between_measurements_predicts_to_the_wake_time():
     probe = _flight_software(wake_period=10.0)
     log = Mission(

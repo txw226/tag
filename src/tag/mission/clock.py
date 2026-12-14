@@ -53,6 +53,11 @@ class Clock:
             )
         return count
 
+    @staticmethod
+    def next_multiple(k: int, every: int) -> int:
+        """The first tick after ``k`` that is a whole multiple of ``every`` ticks (a period's next due tick)."""
+        return (k // every + 1) * every
+
     def time(self, k: int) -> float:
         """t_k = k * base_tick, in s from the epoch."""
         return k * self.base_tick

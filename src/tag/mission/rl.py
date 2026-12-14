@@ -9,7 +9,8 @@ tick 0 (from its initial knowledge); :meth:`MissionEnv.step` hands each action t
 it into its full list of commanded manoeuvres (committed to the world before the mission moves on, all actions read
 before any is committed), then runs the mission's ticks to the next decision wake. Observations and infos come from
 the flight software only; truth reaches a policy only through its reward, the referee's
-(:mod:`~tag.mission.referee`) rewards summed over the step's ticks. A termination from the referee at any tick of
+(:mod:`~tag.mission.referee`) rewards summed over the step's scoring ticks (declare a scoring period of the
+decision period to score once per step and keep idle-tick skipping fast). A termination from the referee at any tick of
 the step ends that agent's episode (its flight software flies on without actions); reaching ``t_max`` truncates every
 agent.
 
@@ -34,7 +35,7 @@ except ImportError as error:  # pragma: no cover - exercised in a subprocess
 
 from tag.filtering.kalman.extended import MeasurementModel
 from tag.filtering.models import OrbitModel
-from tag.mission._frozen import F64, read_only
+from tag.mission._frozen import F64
 from tag.mission.boundary import FlightSoftware
 from tag.mission.clock import Clock
 from tag.mission.flight_software import OpenLoopFlightSoftware
@@ -111,28 +112,27 @@ class DeltaVFlightSoftware(OpenLoopFlightSoftware):
         return self._action_space
 
     def observe(self) -> F64:
-        ekf = self.tracker.filter
-        assert ekf is not None, "reset before observing"
-        return read_only(ekf.x)
+        state = self.tracker.state_of(self.satellite)
+        assert state is not None, "reset before observing"
+        return state
 
     def act(self, k: int, action: Any) -> tuple[Manoeuvre, ...]:
         dv = np.asarray(action, dtype=float)
         if dv.shape != (3,) or not np.all(np.isfinite(dv)):
             raise ValueError(f"{self.satellite.name}'s action must be a finite RIC Δv (3,) in km/s, got {action!r}")
         dv = np.clip(dv, -self.max_dv, self.max_dv)
-        ekf = self.tracker.filter
-        assert ekf is not None, "reset before acting"
-        schedule = self.schedule
-        schedule.advance(k)
+        self.schedule.advance(k)
         if np.any(dv != 0.0):
-            schedule.queue(Manoeuvre(schedule.clock.time(k + 1), dv, frame="ric"))
-        # The decision tick is a wake (or tick 0), so the filter's estimate is valid at k.
-        self._commanded = schedule.commands(ekf.x)
-        return self._commanded
+            self.schedule.queue(Manoeuvre(self.schedule.clock.time(k + 1), dv, frame="ric"))
+        return self._recommand()  # the decision tick is a wake (or tick 0), so the estimate is valid at k
 
 
 class _NoReferee:
-    """Rewards 0 and no terminations: the mission still truncates at t_max."""
+    """Rewards 0 and no terminations: the mission still truncates at t_max. Scores only at ``t_max``, so it adds no
+    ticks to the ones the mission lands on."""
+
+    def __init__(self, t_max: float) -> None:
+        self.scoring_period = t_max
 
     def reset(self, clock: Clock, satellites: tuple[Satellite, ...], truth: F64) -> None:
         pass
@@ -165,7 +165,7 @@ class MissionEnv(ParallelEnv):
     ) -> None:
         self.scenario = scenario
         self.flight_software = tuple(flight_software)
-        self.referee: Referee = _NoReferee() if referee is None else referee
+        self.referee: Referee = _NoReferee(scenario.t_max) if referee is None else referee
         self.recording: Recording = recording
         self.log_period = log_period
         policies = [fsw for fsw in self.flight_software if isinstance(fsw, PolicyFlightSoftware)]

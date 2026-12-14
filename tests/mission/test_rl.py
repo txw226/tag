@@ -63,7 +63,9 @@ def _coasting(sat: Satellite) -> OpenLoopFlightSoftware:
 
 
 class RangeReferee:
-    """Rewards each policy with minus the true chief-deputy range (km)."""
+    """Rewards each policy with minus the true chief-deputy range (km), every base tick."""
+
+    scoring_period = None
 
     def reset(self, clock: Clock, satellites: tuple[Satellite, ...], truth: np.ndarray) -> None:
         pass
@@ -103,11 +105,13 @@ def test_a_step_runs_the_mission_to_the_next_decision_wake_and_t_max_truncates()
 
 def test_rewards_are_the_referees_summed_over_the_ticks_of_a_step():
     class Constant:
+        scoring_period = 30.0  # once per decision
+
         def reset(self, clock, satellites, truth) -> None:
             pass
 
         def score(self, inputs: RefereeInput) -> Score:
-            return Score(rewards={CHIEF: 0.5 * (inputs.k - inputs.k_from)})  # 0.5 per tick, skipped ones too
+            return Score(rewards={CHIEF: 0.5 * (inputs.k - inputs.k_from)})  # 0.5 per tick covered
 
     env = MissionEnv(_scenario(), [_policy(CHIEF)], referee=Constant(), seed=3)
     env.reset()
@@ -117,6 +121,8 @@ def test_rewards_are_the_referees_summed_over_the_ticks_of_a_step():
 
 def test_a_terminated_agent_is_removed_and_gets_no_more_actions():
     class EndDeputy:
+        scoring_period = None
+
         def reset(self, clock, satellites, truth) -> None:
             pass
 

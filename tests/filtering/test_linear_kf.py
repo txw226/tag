@@ -95,3 +95,11 @@ def test_filter_copies_its_inputs():
     kf.x[...] += 1.0
     for k, v in args.items():
         np.testing.assert_array_equal(v, originals[k], err_msg=k)
+
+
+def test_nis_is_the_last_updates_normalized_innovation_squared():
+    kf = scalar_filter(2.0, 0.0)  # P0 = R = 4: S = 8 after a predict with Q = 0
+    assert np.isnan(kf.nis)  # no update yet
+    kf.predict()
+    kf.update([4.0])
+    assert kf.nis == pytest.approx(4.0**2 / 8.0)

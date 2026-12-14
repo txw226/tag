@@ -1,8 +1,8 @@
 """What crosses the world / flight software boundary (ADR 0005), and the flight software protocol.
 
 Every value here is a frozen dataclass whose arrays are read-only copies, so a flight software can't reach the
-world's truth by reference, nor change what it handed over. In: the initial knowledge at reset and timestamped
-measurements at each wake (:class:`FlightSoftwareInput`). Out: the pending commanded manoeuvres and a report for the
+world's truth by reference, nor change what it handed over. In: the initial knowledge at reset and the
+measurements (each with its time of validity) at each wake (:class:`FlightSoftwareInput`). Out: the pending commanded manoeuvres and a report for the
 recorder (:class:`FlightSoftwareOutput`).
 """
 
