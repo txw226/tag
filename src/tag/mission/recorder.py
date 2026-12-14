@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import numpy as np
+from numpy.typing import NDArray
 
 from tag.filtering.kalman import UpdateOutcome
 from tag.mission._frozen import F64, read_only
@@ -36,9 +37,11 @@ class FilterLog:
     nis: F64
 
     @property
-    def rejected(self) -> F64:
-        """(M,) bool: the updates that were rejected."""
-        return read_only(np.array([o is UpdateOutcome.REJECTED for o in self.outcome], dtype=bool))
+    def rejected(self) -> NDArray[np.bool_]:
+        """(M,) bool: the updates that were rejected (read-only)."""
+        rejected = np.array([o is UpdateOutcome.REJECTED for o in self.outcome], dtype=bool)
+        rejected.flags.writeable = False
+        return rejected
 
 
 @dataclass(frozen=True, eq=False)
