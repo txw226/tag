@@ -36,6 +36,8 @@ class OpenLoopFlightSoftware:
     (``model``, assumed ``sensors`` by name; see :class:`~tag.mission.navigation.OrbitTracker`) and flies its
     command schedule ``schedule``. ``manoeuvres`` (times from the calendar epoch, ECI or RIC) are queued at reset;
     they must come after the first wake, when commands first reach the world (``ValueError`` otherwise).
+    ``manoeuvres_known=False`` keeps the tracker from being told about the commanded manoeuvres: they fly
+    unmodelled, as an undetected thruster firing would.
 
     Each wake: the tracker takes the measurements, its predicts split at the manoeuvres commanded at earlier wakes
     (the filter predicts with the commanded manoeuvre); the schedule drops what has executed; :meth:`guidance` runs;
@@ -53,8 +55,10 @@ class OpenLoopFlightSoftware:
         manoeuvres: Sequence[Manoeuvre] = (),
         cold_start: ColdStart | None = None,
         max_consecutive_unabsorbed: int | None = None,
+        manoeuvres_known: bool = True,
     ) -> None:
         self._satellite = satellite
+        self.manoeuvres_known = manoeuvres_known
         self._wake_period = float(wake_period)
         self.manoeuvres = tuple(manoeuvres)
         self.tracker = OrbitTracker(
@@ -81,7 +85,8 @@ class OpenLoopFlightSoftware:
         """Decide at a wake, after navigation: queue, cancel or replan on :attr:`schedule`. Does nothing here."""
 
     def step(self, inputs: FlightSoftwareInput) -> FlightSoftwareOutput:
-        estimate, updates = self.tracker.process(inputs.measurements, inputs.k, self._commanded)
+        known = self._commanded if self.manoeuvres_known else ()
+        estimate, updates = self.tracker.process(inputs.measurements, inputs.k, known)
         self.schedule.advance(inputs.k)
         self.guidance(inputs, estimate)
         self._commanded = self.schedule.commands(None if estimate is None else estimate.x)

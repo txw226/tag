@@ -44,7 +44,8 @@ class WhiteNoiseAcceleration:
     """Exact correlated kicks of a white-noise acceleration over one interval ``dt``, for stepping a truth.
 
     ``covariance`` is :func:`white_noise_acceleration_covariance` ``(q, dt)``; its Cholesky factor is computed once.
-    ``draw(rng)`` gives one kick (6,), ``draw(rng, n)`` n kicks (n, 6), each from 6 standard normals of ``rng``.
+    ``draw(rng)`` gives one kick (6,), ``draw(rng, n)`` n kicks (n, 6), each from 6 standard normals of ``rng``; the
+    n kicks equal n single draws bit for bit, so a truth can draw the kicks of several ticks at once.
     """
 
     def __init__(self, q: float, dt: float) -> None:
@@ -52,11 +53,16 @@ class WhiteNoiseAcceleration:
         self.q, self.dt = q, dt
         unit = _unit_covariance(dt)
         self.covariance: F64 = q * unit
-        # Factor the q = 1 matrix (positive definite for dt > 0), so q = 0 just gives a zero factor.
-        self._factor: F64 = np.sqrt(q) * np.linalg.cholesky(unit)
+        # Factor the q = 1 matrix (positive definite for dt > 0), so q = 0 just gives a zero factor. The factor is
+        # [[a I, 0], [b I, c I]], applied elementwise (not as a matrix product, whose rounding can depend on how
+        # many kicks are drawn at once), so n kicks drawn together equal n drawn one at a time bit for bit.
+        factor = np.sqrt(q) * np.linalg.cholesky(unit)
+        self._diagonal: F64 = np.diag(factor).copy()
+        self._cross = float(factor[3, 0])
 
     def draw(self, rng: np.random.Generator, n: int | None = None) -> F64:
-        """One kick (6,), or ``n`` kicks (n, 6)."""
-        if n is None:
-            return self._factor @ rng.standard_normal(6)
-        return rng.standard_normal((n, 6)) @ self._factor.T
+        """One kick (6,), or ``n`` kicks (n, 6), equal bit for bit to ``n`` single draws from the same ``rng``."""
+        z = rng.standard_normal(6 if n is None else (n, 6))
+        kicks = z * self._diagonal
+        kicks[..., 3:] += self._cross * z[..., :3]
+        return kicks

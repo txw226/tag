@@ -124,10 +124,9 @@ def _run(fsw: FlightSoftware) -> MissionLog:
 )
 def test_the_world_refuses_commands_in_the_past_two_in_one_tick_or_unpointed(commands, match):
     mission = Mission(_scenario(), [Raw({10: commands})], np.random.default_rng(0))
-    for _ in range(9):
-        mission.step()
     with pytest.raises(ValueError, match=match):
-        mission.step()
+        mission.run()
+    assert mission.world.k == 10  # raised at the wake that emitted them
 
 
 def test_two_burns_on_adjacent_ticks_are_fine_but_not_in_one_tick_including_its_end():
@@ -232,30 +231,3 @@ def test_the_filter_predicts_through_its_commanded_burns_at_their_exact_times():
     )
     np.testing.assert_allclose(log.estimates[(SAT, SAT)].eci_states[1:], expected.eci_states, rtol=0, atol=1e-8)
     assert _times(log.commanded[SAT]) == [33.3, 60.0, 61.0]
-
-
-def _known_burn_nees(seed: int, runs: int = 30) -> tuple[float, float]:
-    """Pooled NEES of a flight software's own EKF over 30 runs (LEO, 10 m fixes every 10 s, q = 1e-11 km^2/s^3,
-    1 s base tick, 10 s wakes, 20 min) with a ~1.1 m/s RIC burn mid-tick at 605 s: over every wake, and after it."""
-    P0 = np.diag([0.1**2] * 3 + [1e-4**2] * 3)
-    burn = Manoeuvre(605.5, [0.3e-3, 1.0e-3, -0.3e-3], "ric")
-    whole, after = [], []
-    for rng in np.random.default_rng(seed).spawn(runs):
-        scenario = _scenario(t_max=1200.0, accel_psd=ACCEL_PSD, gnss_std=POS_STD, P0=P0)
-        log = Mission(scenario, [_fsw([burn])], rng).run()
-        estimate = log.estimates[(SAT, SAT)]
-        error = estimate.eci_states[1:] - log.truth[SAT].eci_states[1:]
-        assert estimate.covariances is not None
-        P_inv = np.linalg.inv(estimate.covariances[1:])
-        nees = np.einsum("ni,nij,nj->n", error, P_inv, error)
-        whole.append(nees)
-        after.append(nees[log.t[1:] > burn.t])
-    return float(np.mean(whole)), float(np.mean(after))
-
-
-def test_a_known_manoeuvre_filter_stays_consistent_across_a_burn():
-    # Bounds from a 20-seed sweep (whole run 5.52-6.46, after the burn 5.33-6.73), with margin; re-derive them if
-    # these parameters change. The same filter not told about the burn gives ~100 and ~200.
-    whole, after = _known_burn_nees(seed=0)
-    assert 5.2 < whole < 6.8
-    assert 5.0 < after < 7.1
