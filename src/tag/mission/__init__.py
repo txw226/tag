@@ -16,10 +16,11 @@ from tag.mission.boundary import (
     UpdateRecord,
 )
 from tag.mission.clock import Clock
-from tag.mission.flight_software import OpenLoopFlightSoftware
+from tag.mission.flight_software import OpenLoopFlightSoftware, Planner, PlanningFlightSoftware
 from tag.mission.mission import Mission, Scenario
 from tag.mission.navigation import ColdStart, OrbitTracker
-from tag.mission.recorder import FilterLog, MissionLog
+from tag.mission.recorder import FilterLog, MissionLog, Recording
+from tag.mission.referee import Referee, RefereeInput, Score
 from tag.mission.schedule import CommandSchedule
 from tag.mission.sensors import GnssSensor, TrueSensor
 
@@ -39,7 +40,13 @@ __all__ = [
     "MissionLog",
     "OpenLoopFlightSoftware",
     "OrbitTracker",
+    "Planner",
+    "PlanningFlightSoftware",
+    "Recording",
+    "Referee",
+    "RefereeInput",
     "Scenario",
+    "Score",
     "TrueSensor",
     "UpdateRecord",
 ]
