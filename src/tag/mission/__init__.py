@@ -22,7 +22,7 @@ from tag.mission.navigation import ColdStart, OrbitTracker
 from tag.mission.recorder import FilterLog, MissionLog, Recording
 from tag.mission.referee import Referee, RefereeInput, Score
 from tag.mission.schedule import CommandSchedule
-from tag.mission.sensors import GnssSensor, TrueSensor
+from tag.mission.sensors import GnssSensor, RangeBearingSensor, TrueSensor
 
 __all__ = [
     "Clock",
@@ -42,6 +42,7 @@ __all__ = [
     "OrbitTracker",
     "Planner",
     "PlanningFlightSoftware",
+    "RangeBearingSensor",
     "Recording",
     "Referee",
     "RefereeInput",

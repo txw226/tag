@@ -1,17 +1,16 @@
 """Flight software implementations (the protocol is :class:`~tag.mission.boundary.FlightSoftware`).
 
 :class:`OpenLoopFlightSoftware` navigates and flies a command schedule: one :class:`~tag.mission.navigation
-.OrbitTracker` on its own satellite and a :class:`~tag.mission.schedule.CommandSchedule`, optionally filled at reset
-with a fixed list of manoeuvres. Its :meth:`~OpenLoopFlightSoftware.guidance` hook (a no-op here) is where a subclass
-queues, cancels or replans at a wake; more trackers plug in beside it. :class:`PlanningFlightSoftware` is such a
-subclass: it also tracks a target and, at one wake, plans a manoeuvre plan from its own estimates of itself and of
-the target, and queues it.
+.OrbitTracker` on its own satellite (jointly with any other satellites it tracks) and a
+:class:`~tag.mission.schedule.CommandSchedule`, optionally filled at reset with a fixed list of manoeuvres. Its
+:meth:`~OpenLoopFlightSoftware.guidance` hook (a no-op here) is where a subclass queues, cancels or replans at a
+wake. :class:`PlanningFlightSoftware` is such a subclass: it also tracks a target and, at one wake, plans a
+manoeuvre plan from its own estimates of itself and of the target, and queues it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 
 import numpy as np
 
@@ -33,16 +32,18 @@ type Planner = Callable[[F64, F64], ManoeuvrePlan]
 
 class OpenLoopFlightSoftware:
     """Flight software for ``satellite`` waking every ``wake_period`` seconds that runs its own orbit EKF on itself
-    (``model``, assumed ``sensors`` by name; see :class:`~tag.mission.navigation.OrbitTracker`) and flies its
-    command schedule ``schedule``. ``manoeuvres`` (times from the calendar epoch, ECI or RIC) are queued at reset;
+    (``model``, assumed ``sensors`` by name; see :class:`~tag.mission.navigation.OrbitTracker`), jointly with the
+    other satellites in ``targets`` (each started from its initial knowledge, measured by relative sensors, assumed
+    to coast), and flies its command schedule ``schedule``. ``manoeuvres`` (times from the calendar epoch, ECI or RIC) are queued at reset;
     they must come after the first wake, when commands first reach the world (``ValueError`` otherwise).
     ``manoeuvres_known=False`` keeps the tracker from being told about the commanded manoeuvres: they fly
     unmodelled, as an undetected thruster firing would.
 
     Each wake: the tracker takes the measurements, its predicts split at the manoeuvres commanded at earlier wakes
     (the filter predicts with the commanded manoeuvre); the schedule drops what has executed; :meth:`guidance` runs;
-    and every pending manoeuvre is emitted as an ECI command, RIC ones pointed with this wake's estimate. Starts
-    from the initial knowledge of itself, or ``cold_start`` from its first fix.
+    and every pending manoeuvre is emitted as an ECI command, RIC ones pointed with this wake's estimate. Every
+    tracked satellite's estimate is reported, and kept in :attr:`estimates` (by satellite) for guidance. Starts
+    from the initial knowledge of itself, or ``cold_start`` from its first fix (only without ``targets``).
     """
 
     def __init__(
@@ -52,6 +53,7 @@ class OpenLoopFlightSoftware:
         model: OrbitModel,
         sensors: Mapping[str, MeasurementModel],
         *,
+        targets: Sequence[Satellite] = (),
         manoeuvres: Sequence[Manoeuvre] = (),
         cold_start: ColdStart | None = None,
         max_consecutive_unabsorbed: int | None = None,
@@ -61,9 +63,16 @@ class OpenLoopFlightSoftware:
         self.manoeuvres_known = manoeuvres_known
         self._wake_period = float(wake_period)
         self.manoeuvres = tuple(manoeuvres)
+        if satellite in targets:
+            raise ValueError(f"{satellite.name} tracks itself already; targets are the other satellites")
         self.tracker = OrbitTracker(
-            satellite, model, sensors, cold_start=cold_start, max_consecutive_unabsorbed=max_consecutive_unabsorbed
+            (satellite, *targets),
+            model,
+            sensors,
+            cold_start=cold_start,
+            max_consecutive_unabsorbed=max_consecutive_unabsorbed,
         )
+        self.estimates: dict[Satellite, Estimate] = {}
         self.schedule = CommandSchedule(satellite.name, model.mu)
         self._commanded: tuple[Manoeuvre, ...] = ()
 
@@ -76,7 +85,8 @@ class OpenLoopFlightSoftware:
         return self._wake_period
 
     def reset(self, clock: Clock, knowledge: Mapping[Satellite, InitialKnowledge]) -> None:
-        self.tracker.reset(clock, knowledge.get(self._satellite))
+        self.tracker.reset(clock, knowledge)
+        self.estimates = {}
         self.schedule.reset(clock, now=clock.ticks(self._wake_period, f"wake period of {self._satellite.name}"))
         self.schedule.queue(self.manoeuvres)
         self._commanded = ()
@@ -85,20 +95,20 @@ class OpenLoopFlightSoftware:
         """Decide at a wake, after navigation: queue, cancel or replan on :attr:`schedule`. Does nothing here."""
 
     def step(self, inputs: FlightSoftwareInput) -> FlightSoftwareOutput:
-        known = self._commanded if self.manoeuvres_known else ()
-        estimate, updates = self.tracker.process(inputs.measurements, inputs.k, known)
+        known = {self._satellite: self._commanded} if self.manoeuvres_known else {}
+        estimates, updates = self.tracker.process(inputs.measurements, inputs.k, known)
+        self.estimates = {e.target: e for e in estimates}
+        estimate = self.estimates.get(self._satellite)
         self.schedule.advance(inputs.k)
         self.guidance(inputs, estimate)
         self._commanded = self.schedule.commands(None if estimate is None else estimate.x)
-        return FlightSoftwareOutput(
-            commands=self._commanded, estimates=() if estimate is None else (estimate,), updates=updates
-        )
+        return FlightSoftwareOutput(commands=self._commanded, estimates=estimates, updates=updates)
 
 
 class PlanningFlightSoftware(OpenLoopFlightSoftware):
-    """An :class:`OpenLoopFlightSoftware` that also tracks ``target`` (an orbit EKF from its initial knowledge of
-    it, updated with ``target_sensors`` (sensor name -> assumed model; none: predicted forward without
-    measurements)) and plans once from its own estimates: at the wake at ``plan_at`` (s from the epoch) it
+    """An :class:`OpenLoopFlightSoftware` that also tracks ``target``, jointly with itself (from its initial
+    knowledge of it, updated by the relative sensors among ``sensors``; without any it is only predicted forward),
+    and plans once from its own estimates: at the wake at ``plan_at`` (s from the epoch) it
     propagates both estimates two-body to ``depart_at`` (its own through the manoeuvres it has pending before then),
     calls ``planner(own, target)`` on those states and queues the plan shifted to ``depart_at``. Departure must be
     after the planning wake, since a command reaches the world only after the wake that made it.
@@ -120,30 +130,27 @@ class PlanningFlightSoftware(OpenLoopFlightSoftware):
         planner: Planner,
         plan_at: float,
         depart_at: float,
-        target_sensors: Mapping[str, MeasurementModel] | None = None,
         manoeuvres: Sequence[Manoeuvre] = (),
-        cold_start: ColdStart | None = None,
         max_consecutive_unabsorbed: int | None = None,
     ) -> None:
+        if target == satellite:
+            raise ValueError(f"{satellite.name} can't plan to reach itself")
         super().__init__(
             satellite,
             wake_period,
             model,
             sensors,
+            targets=(target,),
             manoeuvres=manoeuvres,
-            cold_start=cold_start,
             max_consecutive_unabsorbed=max_consecutive_unabsorbed,
         )
-        if target == satellite:
-            raise ValueError(f"{satellite.name} can't plan to reach itself")
-        self.target_tracker = OrbitTracker(target, model, target_sensors or {})
+        self.target = target
         self.planner = planner
         self.plan_at = float(plan_at)
         self.depart_at = float(depart_at)
         self.plan: ManoeuvrePlan | None = None
         self.planned_from: tuple[F64, F64] | None = None
         self._plan_tick = 0
-        self._target_estimate: Estimate | None = None
 
     def reset(self, clock: Clock, knowledge: Mapping[Satellite, InitialKnowledge]) -> None:
         name = self.satellite.name
@@ -154,13 +161,12 @@ class PlanningFlightSoftware(OpenLoopFlightSoftware):
         if not self.depart_at > self.plan_at:
             raise ValueError(f"depart_at of {name} = {self.depart_at} s is not after plan_at = {self.plan_at} s")
         super().reset(clock, knowledge)
-        self.target_tracker.reset(clock, knowledge.get(self.target_tracker.target))
-        self.plan, self.planned_from, self._target_estimate = None, None, None
+        self.plan, self.planned_from = None, None
 
     def guidance(self, inputs: FlightSoftwareInput, estimate: Estimate | None) -> None:
         if inputs.k != self._plan_tick:
             return
-        target = self._target_estimate
+        target = self.estimates.get(self.target)
         if estimate is None or target is None:
             raise ValueError(f"{self.satellite.name} has no estimate to plan from at t = {inputs.t} s")
         mu = self.tracker.model.mu
@@ -177,9 +183,3 @@ class PlanningFlightSoftware(OpenLoopFlightSoftware):
         plan = self.planner(*self.planned_from)
         self.schedule.queue_plan(plan, self.depart_at)
         self.plan = plan
-
-    def step(self, inputs: FlightSoftwareInput) -> FlightSoftwareOutput:
-        self._target_estimate, target_updates = self.target_tracker.process(inputs.measurements, inputs.k)
-        output = super().step(inputs)
-        extra = () if self._target_estimate is None else (self._target_estimate,)
-        return replace(output, estimates=output.estimates + extra, updates=output.updates + target_updates)
