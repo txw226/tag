@@ -184,6 +184,10 @@ _Avoid_: Timestamp (ambiguous between the two), age
 The mission's one time step, set explicitly: time is an integer count of base ticks, and every period (sensor, wake, log) is a whole multiple of it.
 _Avoid_: Time step on its own (ambiguous with a filter's predict interval), frame, sim step
 
+**Rate group**:
+Everything that runs every so many base ticks: a sensor sampling at its period, or a flight software waking at its wake period. Periods are given in seconds and held as whole tick counts; samples on one tick are taken, and filtered, in the declared sensor order.
+_Avoid_: Frequency (periods are what's set), task rate
+
 **Initial knowledge**:
 A flight software's starting estimate and covariance of one satellite, drawn by the world from the truth at reset and handed over across the boundary.
 _Avoid_: Prior (the filter's predicted state at any step), initial guess
