@@ -89,8 +89,13 @@ class LinearKalmanFilter(KalmanFilterBase):
         self.S: NDArray | None = None  # innovation covariance
         self.K: NDArray | None = None  # Kalman gain
 
-    def predict(self, u: ArrayLike | None = None) -> None:
-        """Propagate the state and covariance one step forward."""
+    def predict(self, u: ArrayLike | None = None, dt: float | None = None) -> None:
+        """Propagate the state and covariance one step forward.
+
+        The model matrices fix the step, so a ``dt`` is a ``ValueError``.
+        """
+        if dt is not None:
+            raise ValueError(f"the linear filter's step is fixed by F; it takes no dt (got dt={dt})")
         self.x = self.F @ self.x
         if u is not None:
             if self.B is None:

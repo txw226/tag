@@ -3,7 +3,7 @@
 Each satellite follows the orbit sim (:mod:`tag.filtering.sims.orbit`): state ``[x, y, z, vx, vy, vz]`` in km and km/s
 (ECI), two-body motion plus a random acceleration held over each step, and a 3D
 :class:`~tag.filtering.sensors.GnssPosition` fix. All satellites share one time grid, the acceleration noise and the
-fix settings, and one :class:`~tag.filtering.sims.orbit.OrbitModel`.
+fix settings, and one :class:`~tag.filtering.models.OrbitModel`.
 
 A satellite's truth steps with :func:`~tag.propagation.propagate_burn_step`, the same propagation as the orbit model's
 control transition (``model.f(x, u)``): through any manoeuvre in the step (a RIC Δv rotated to ECI with the true
@@ -28,7 +28,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from tag.filtering.kalman import ExtendedKalmanFilter
-from tag.filtering.sims.orbit import OrbitModel, _make_orbit_filter, make_model
+from tag.filtering.models import OrbitModel, make_orbit_filter, make_orbit_model
 from tag.propagation import (
     EARTH_MU,
     Ephemeris,
@@ -91,7 +91,7 @@ def simulate(
     ``initial_states``; ``HyperbolicOrbitError`` if an initial state (or, improbably, a noisy or post-burn truth state)
     is not an elliptic orbit.
     """
-    model = make_model(dt, accel_noise_std, position_noise_std, mu, gnss_every)
+    model = make_orbit_model(dt, accel_noise_std, position_noise_std, mu, gnss_every)
     n_steps = round(t_max / dt) + 1
     t = dt * np.arange(n_steps)
     satellites = tuple(initial_states)
@@ -129,7 +129,7 @@ def make_filter(
     ``us=run.controls[satellite]`` to ``filter``, unmodelled if you don't. A manoeuvre at time zero is in the first
     fix's truth row, so the initialization absorbs it either way.
     """
-    return _make_orbit_filter(
+    return make_orbit_filter(
         run.model, run.measurements[satellite][0], velocity_guess, velocity_std, max_consecutive_unabsorbed
     )
 

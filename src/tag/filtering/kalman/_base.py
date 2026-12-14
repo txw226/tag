@@ -93,7 +93,7 @@ def joseph_update(
 
 class KalmanFilterBase:
     """Predict/update driver loop. Subclasses set ``x``, ``P``, ``n``, call
-    ``_init_acceptance`` and define ``predict(u)`` and ``update(z)``; ``update`` computes a
+    ``_init_acceptance`` and define ``predict(u, dt)`` and ``update(z)``; ``update`` computes a
     candidate posterior and hands it to ``_accept``.
 
     Rejected updates and lock-out:
@@ -142,15 +142,15 @@ class KalmanFilterBase:
                 f"(rejected updates), more than max_consecutive_unabsorbed={limit}"
             )
 
-    def predict(self, u: ArrayLike | None = None) -> None:
+    def predict(self, u: ArrayLike | None = None, dt: float | None = None) -> None:
         raise NotImplementedError
 
     def update(self, z: ArrayLike | None) -> UpdateOutcome:
         raise NotImplementedError
 
-    def step(self, z: ArrayLike | None, u: ArrayLike | None = None) -> UpdateOutcome:
-        """One predict + update cycle, counted towards lock-out."""
-        self.predict(u)
+    def step(self, z: ArrayLike | None, u: ArrayLike | None = None, dt: float | None = None) -> UpdateOutcome:
+        """One predict (over ``dt``, if the filter supports it) + update cycle, counted towards lock-out."""
+        self.predict(u, dt)
         outcome = self.update(z)
         self._end_step([outcome])
         return outcome

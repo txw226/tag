@@ -96,7 +96,7 @@ def pooled_nees(q_scale: float = 1.0, runs: int = 50, seed: int = 7) -> float:
         x0 = np.concatenate([[0.0, 0.0], v_nominal + VEL_STD * rng.standard_normal(2)])
         run = simulate(x0, DT, accel_std, RANGE_STD, BEARING_STD, rng)
         ekf = make_filter(run, velocity_guess=v_nominal, velocity_std=VEL_STD)
-        ekf.Q = q_scale * ekf.Q
+        ekf.Q = q_scale * run.model.Q
         res = ekf.filter(run.measurements[1:])
         err = res.x_post - run.truth[1:]
         # NEES per step k: e_kᵀ P_k⁻¹ e_k ("ki,kij,kj->k" = row vector · matrix · column vector, for every k).

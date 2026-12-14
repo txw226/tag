@@ -78,7 +78,7 @@ def nees_runs(q_scale: float = 1.0, runs: int = 50, seed: int = 7, outlier_step:
         if outlier_step is not None:
             zs[outlier_step] *= 1000.0
         ekf = make_filter(run, velocity_guess=LEO[3:], velocity_std=VEL_STD)
-        ekf.Q = q_scale * ekf.Q
+        ekf.Q = q_scale * run.model.Q
         res = ekf.filter(zs)
         err = res.x_post - run.truth[1:]
         # NEES per step k: e_kᵀ P_k⁻¹ e_k ("ki,kij,kj->k" = row vector · matrix · column vector, for every k).
@@ -269,7 +269,7 @@ def test_bad_control_raises(u, match):
 
 
 def test_transition_and_jacobian_share_one_propagation_keyed_on_the_control(monkeypatch):
-    import tag.filtering.sims.orbit as orbit_module
+    import tag.filtering.models.orbit as orbit_module
 
     propagations = []
 

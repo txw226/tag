@@ -11,28 +11,21 @@ projectile sims. This ignores gravity changing during the step, a relative
 error of about (n dt)^2 in the kick (1e-4 for LEO at 10 s), so the filter's
 ``Q = sigma^2 Gamma Gamma^T`` matches the truth's noise.
 
-The filter model's ``f`` is the same two-body propagation and ``F_jac`` its
-closed-form state transition matrix, both from
-:func:`~tag.propagation.propagate_burn_step_with_stm`. Both take an optional control
-``u = [dv_x, dv_y, dv_z (ECI), tau]``, a known impulsive manoeuvre ``tau`` in
-(0, dt] seconds into the step; ``None`` or an all-NaN row is no burn. The measurement is a 3D
-:class:`~tag.filtering.sensors.GnssPosition` fix. An EKF update can produce
-a posterior that is not an elliptic orbit (e >= 1, e.g. from a wild
-measurement), which ``TwoBodyOrbit`` cannot propagate; :func:`make_filter`
-therefore rejects such posteriors with ``accept_posterior`` (a rejected
-update keeps the prior) instead of failing at the next predict.
+The filter model (:class:`~tag.filtering.models.OrbitModel`, its elliptic-posterior check and
+the filter factory) lives in :mod:`tag.filtering.models`; :func:`make_filter` starts it from
+the run's first fix.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from tag.filtering.kalman import ExtendedKalmanFilter
-from tag.filtering.sensors import GnssPosition
-from tag.propagation import EARTH_MU, TwoBodyOrbit, propagate_burn_step, propagate_burn_step_with_stm
+from tag.filtering.models import OrbitModel, is_elliptic, make_orbit_filter, make_orbit_model
+from tag.propagation import EARTH_MU, propagate_burn_step
 
 __all__ = [
     "EARTH_MU",
@@ -43,76 +36,6 @@ __all__ = [
     "make_model",
     "simulate",
 ]
-
-
-def is_elliptic(x: ArrayLike, mu: float = EARTH_MU) -> bool:
-    """Whether state ``x`` is an orbit ``TwoBodyOrbit`` can propagate (finite, r > 0, e < 1)."""
-    try:
-        TwoBodyOrbit(np.asarray(x, dtype=float)[:6], mu)
-    except ValueError:  # includes HyperbolicOrbitError
-        return False
-    return True
-
-
-@dataclass
-class OrbitModel:
-    dt: float
-    mu: float
-    Q: NDArray  # (6, 6)
-    Gamma: NDArray  # (6, 3) maps acceleration noise into the state
-    gnss: GnssPosition
-    # One-entry cache, so the EKF's f(x, u) and F_jac(x, u) for the same x and u share one
-    # propagation. Keyed on dt and mu too, so reassigning either can't serve a stale result.
-    _cache_key: tuple[bytes, float, float, bytes | None] | None = field(
-        default=None, init=False, repr=False, compare=False
-    )
-    _cache: tuple[NDArray, NDArray] | None = field(default=None, init=False, repr=False, compare=False)
-
-    def _manoeuvre_control(self, u: ArrayLike | None) -> NDArray | None:
-        """Control ``[dv_x, dv_y, dv_z, tau]`` of shape (4,), all finite, or None for no burn (``None`` or all
-        NaN); ``propagate_burn_step`` checks the burn itself."""
-        if u is None:
-            return None
-        u = np.asarray(u, dtype=float)
-        if u.shape != (4,):
-            raise ValueError(f"control u must have shape (4,) [dv_x, dv_y, dv_z, tau], got {u.shape}")
-        if np.isnan(u).all():
-            return None
-        if not np.isfinite(u).all():
-            raise ValueError(f"control u must be all finite or all NaN (no burn), got {u}")
-        return u
-
-    def _propagate_with_stm(self, x: NDArray, u: ArrayLike | None) -> tuple[NDArray, NDArray]:
-        x = np.ascontiguousarray(x, dtype=float)
-        control = self._manoeuvre_control(u)
-        key = (x.tobytes(), self.dt, self.mu, None if control is None else control.tobytes())
-        if self._cache is None or key != self._cache_key:
-            if control is None:
-                self._cache = propagate_burn_step_with_stm(x, self.dt, mu=self.mu)
-            else:
-                self._cache = propagate_burn_step_with_stm(x, self.dt, control[:3], float(control[3]), mu=self.mu)
-            self._cache_key = key
-        return self._cache
-
-    def f(self, x: NDArray, u: ArrayLike | None = None) -> NDArray:
-        """Filter transition: two-body propagation over ``dt``, through a known burn if any.
-
-        ``u = [dv_x, dv_y, dv_z, tau]`` is an impulsive manoeuvre: ``dv`` (km/s, ECI) added
-        ``tau`` in (0, dt] seconds into the step (``tau = dt``: at its end). ``None`` or an
-        all-NaN ``u`` is no burn. Raises ``ValueError`` for a wrong shape, a partly
-        non-finite ``u`` or ``tau`` outside (0, dt], and ``HyperbolicOrbitError`` if ``x``
-        (or the post-burn state) is not an elliptic orbit.
-        """
-        return self._propagate_with_stm(x, u)[0].copy()
-
-    def F_jac(self, x: NDArray, u: ArrayLike | None = None) -> NDArray:
-        """Exact Jacobian of :meth:`f`: the two-body state transition matrix over ``dt``,
-        chained through the burn (``Phi2 @ Phi1``) when ``u`` has one."""
-        return self._propagate_with_stm(x, u)[1].copy()
-
-    def accept_posterior(self, x: NDArray, P: NDArray) -> bool:
-        """``accept_posterior`` hook for the EKF: reject posteriors that aren't elliptic orbits."""
-        return is_elliptic(x, self.mu)
 
 
 @dataclass
@@ -130,18 +53,8 @@ def make_model(
     mu: float = EARTH_MU,
     gnss_every: int = 1,
 ) -> OrbitModel:
-    """Filter model: two-body dynamics, white acceleration noise ``accel_noise_std``
-    (km/s^2, per axis, constant over each step), and a 3D position fix with noise
-    ``position_noise_std`` (km, per axis) every ``gnss_every`` steps."""
-    h = 0.5 * dt**2
-    Gamma = np.vstack([h * np.eye(3), dt * np.eye(3)])
-    return OrbitModel(
-        dt=dt,
-        mu=mu,
-        Q=accel_noise_std**2 * Gamma @ Gamma.T,
-        Gamma=Gamma,
-        gnss=GnssPosition(position_noise_std, every=gnss_every, dim=3),
-    )
+    """The orbit filter model the sim's truth matches: :func:`~tag.filtering.models.make_orbit_model`."""
+    return make_orbit_model(dt, accel_noise_std, position_noise_std, mu, gnss_every)
 
 
 def simulate(
@@ -187,39 +100,8 @@ def make_filter(
 
     Position starts at the first fix with covariance R; velocity starts at
     ``velocity_guess`` (km/s) with standard deviation ``velocity_std`` per axis.
-    ``accept_posterior`` is :meth:`OrbitModel.accept_posterior`, so an update that
+    ``accept_posterior`` is :meth:`~tag.filtering.models.OrbitModel.accept_posterior`, so an update that
     would leave a hyperbolic (or otherwise unpropagatable) state is a rejected
     update. Feed it ``run.measurements[1:]`` afterwards.
     """
-    return _make_orbit_filter(run.model, run.measurements[0], velocity_guess, velocity_std, max_consecutive_unabsorbed)
-
-
-def _make_orbit_filter(
-    model: OrbitModel,
-    z0: ArrayLike,
-    velocity_guess: ArrayLike,
-    velocity_std: float,
-    max_consecutive_unabsorbed: int | None = None,
-) -> ExtendedKalmanFilter:
-    """Shared body of the orbit sims' ``make_filter``: an EKF on ``model`` started at the
-    position fix ``z0`` (covariance R) and ``velocity_guess`` (``velocity_std`` per axis),
-    rejecting non-elliptic posteriors. ``z0`` must not be missing (NaN)."""
-    z0 = np.asarray(z0, dtype=float).reshape(3)
-    if np.isnan(z0).any():
-        raise ValueError("the first measurement is missing; make_filter initializes from it")
-    x0 = np.concatenate([z0, np.asarray(velocity_guess, dtype=float).reshape(3)])
-    P0 = np.zeros((6, 6))
-    P0[:3, :3] = model.gnss.R
-    P0[3:, 3:] = velocity_std**2 * np.eye(3)
-    return ExtendedKalmanFilter(
-        f=model.f,
-        h=model.gnss.h,
-        Q=model.Q,
-        R=model.gnss.R,
-        x0=x0,
-        P0=P0,
-        F_jac=model.F_jac,
-        H_jac=model.gnss.H_jac,
-        accept_posterior=model.accept_posterior,
-        max_consecutive_unabsorbed=max_consecutive_unabsorbed,
-    )
+    return make_orbit_filter(run.model, run.measurements[0], velocity_guess, velocity_std, max_consecutive_unabsorbed)
