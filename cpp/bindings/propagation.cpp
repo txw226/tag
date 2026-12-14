@@ -552,6 +552,55 @@ NB_MODULE(_propagation, m) {
       "ValueError, naming the bad row or time), and the GIL is released while propagating.");
 
   m.def(
+      "propagate_kicked",
+      [](nb::handle rvs_like, double dt, nb::handle kicks_like, double mu) {
+        const ConvertedInput rvs = as_doubles(rvs_like, "rvs");
+        if (rvs.ndim() != 2 || rvs.shape(1) != 6) {
+          throw nb::value_error(std::format("rvs must have shape (M, 6), got {}", array_shape_string(rvs)).c_str());
+        }
+        const ConvertedInput kicks = as_doubles(kicks_like, "kicks");
+        const std::size_t rows = rvs.shape(0);
+        if (kicks.ndim() != 3 || kicks.shape(1) != rows || kicks.shape(2) != 6) {
+          throw nb::value_error(
+              std::format("kicks must have shape (K, {}, 6), got {}", rows, array_shape_string(kicks)).c_str());
+        }
+        require_positive_mu(mu);
+        require_finite_time(dt);
+        const std::size_t step = 6 * rows;
+        const std::span<const double> all_kicks(kicks.data(), kicks.shape(0) * step);
+        if (!std::ranges::all_of(all_kicks, [](double x) { return std::isfinite(x); })) {
+          throw nb::value_error("kicks must be finite");
+        }
+        auto [result, states] = output_array(nb::none(), {rows, 6});
+        std::copy_n(rvs.data(), step, states.begin());
+        for (std::size_t k = 0; k < kicks.shape(0); ++k) {
+          // Every state must start an elliptic orbit, so check each tick's before stepping it.
+          for (std::size_t i = 0; i < rows; ++i) {
+            tp::State rv;
+            std::copy_n(states.begin() + static_cast<std::ptrdiff_t>(6 * i), 6, rv.begin());
+            try {
+              require_elliptic(rv, mu);
+            } catch (const HyperbolicOrbitError &err) {
+              throw HyperbolicOrbitError(std::format("tick {}, rvs[{}]: {}", k, i, err.what()));
+            } catch (const nb::builtin_exception &err) {
+              throw nb::value_error(std::format("tick {}, rvs[{}]: {}", k, i, err.what()).c_str());
+            }
+          }
+          tp::propagate_kicked_step(states, dt, all_kicks.subspan(k * step, step), mu);
+        }
+        return result;
+      },
+      "rvs"_a, "dt"_a, "kicks"_a, "mu"_a = tp::earth_mu,
+      nb::sig("def propagate_kicked(rvs: " ARRAY_LIKE ", dt: float, kicks: " ARRAY_LIKE
+              ", mu: float = EARTH_MU) -> " FLOAT_ARRAY),
+      "Step many states over K equal intervals with an additive kick after each: shape (M, 6) for rvs (M, 6)\n"
+      "and kicks (K, M, 6).\n\n"
+      "Each tick k every state becomes ``TwoBodyOrbit(rv, mu).propagate(dt) + kicks[k, m]``, bit for bit\n"
+      "``propagate_many(rvs, [dt], mu)[:, 0] + kicks[k]`` repeated K times (a noisy truth stepped through\n"
+      "several ticks in one call). Raises ValueError for bad shapes, non-finite kicks or dt, or mu <= 0, and\n"
+      "HyperbolicOrbitError (naming the tick and row) if a state can't start an elliptic orbit.");
+
+  m.def(
       "_two_body_central_difference_stm",
       [](const tp::State &rv, double dt, double mu) {
         require_elliptic(rv, mu);

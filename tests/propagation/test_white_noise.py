@@ -56,3 +56,15 @@ def test_n_kicks_at_once_equal_n_single_kicks_bit_for_bit():
     rng = np.random.default_rng(1)
     singles = np.array([noise.draw(rng) for _ in range(500)])
     np.testing.assert_array_equal(noise.draw(np.random.default_rng(1), 500), singles)
+
+
+def test_kicks_from_given_normals_equal_draws_bit_for_bit():
+    # Several streams' normals scaled in one call, as a truth stepping many satellites does, equal each one's draws.
+    noise = WhiteNoiseAcceleration(1e-11, 1.0)
+    z = np.empty((3, 5, 6))
+    for i in range(3):
+        np.random.default_rng(i).standard_normal(out=z[i])
+    kicks = noise.kicks(z)
+    assert kicks.shape == (3, 5, 6)
+    for i in range(3):
+        np.testing.assert_array_equal(kicks[i], noise.draw(np.random.default_rng(i), 5))

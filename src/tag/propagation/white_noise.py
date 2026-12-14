@@ -14,6 +14,8 @@ from the same ``q``. The formula ignores gravity's coupling within the interval,
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from tag.propagation._types import F64
@@ -21,23 +23,33 @@ from tag.propagation._types import F64
 
 def _checked(q: float, dt: float) -> tuple[float, float]:
     q, dt = float(q), float(dt)
-    if not (np.isfinite(q) and q >= 0):
+    if not (math.isfinite(q) and q >= 0):
         raise ValueError(f"spectral density q must be finite and >= 0, got {q}")
-    if not (np.isfinite(dt) and dt > 0):
+    if not (math.isfinite(dt) and dt > 0):
         raise ValueError(f"dt must be finite and > 0, got {dt}")
     return q, dt
 
 
-def _unit_covariance(dt: float) -> F64:
-    eye = np.eye(3)
-    return np.block([[dt**3 / 3 * eye, dt**2 / 2 * eye], [dt**2 / 2 * eye, dt * eye]])
+def _covariance(q: float, dt: float) -> F64:
+    # Written out entry by entry: np.block costs several times more, and a filter calls this on every predict.
+    p, c, v = q * (dt**3 / 3), q * (dt**2 / 2), q * dt
+    return np.array(
+        [
+            [p, 0.0, 0.0, c, 0.0, 0.0],
+            [0.0, p, 0.0, 0.0, c, 0.0],
+            [0.0, 0.0, p, 0.0, 0.0, c],
+            [c, 0.0, 0.0, v, 0.0, 0.0],
+            [0.0, c, 0.0, 0.0, v, 0.0],
+            [0.0, 0.0, c, 0.0, 0.0, v],
+        ]
+    )
 
 
 def white_noise_acceleration_covariance(q: float, dt: float) -> F64:
     """(6, 6) covariance of the position/velocity change a white-noise acceleration of spectral density ``q``
     (per axis, >= 0) causes over ``dt`` (> 0). Raises ``ValueError`` otherwise."""
     q, dt = _checked(q, dt)
-    return q * _unit_covariance(dt)
+    return _covariance(q, dt)
 
 
 class WhiteNoiseAcceleration:
@@ -45,14 +57,15 @@ class WhiteNoiseAcceleration:
 
     ``covariance`` is :func:`white_noise_acceleration_covariance` ``(q, dt)``; its Cholesky factor is computed once.
     ``draw(rng)`` gives one kick (6,), ``draw(rng, n)`` n kicks (n, 6), each from 6 standard normals of ``rng``; the
-    n kicks equal n single draws bit for bit, so a truth can draw the kicks of several ticks at once.
+    n kicks equal n single draws bit for bit, so a truth can draw the kicks of several ticks at once. ``kicks(z)``
+    scales given normals the same way.
     """
 
     def __init__(self, q: float, dt: float) -> None:
         q, dt = _checked(q, dt)
         self.q, self.dt = q, dt
-        unit = _unit_covariance(dt)
-        self.covariance: F64 = q * unit
+        unit = _covariance(1.0, dt)
+        self.covariance: F64 = _covariance(q, dt)
         # Factor the q = 1 matrix (positive definite for dt > 0), so q = 0 just gives a zero factor. The factor is
         # [[a I, 0], [b I, c I]], applied elementwise (not as a matrix product, whose rounding can depend on how
         # many kicks are drawn at once), so n kicks drawn together equal n drawn one at a time bit for bit.
@@ -62,7 +75,11 @@ class WhiteNoiseAcceleration:
 
     def draw(self, rng: np.random.Generator, n: int | None = None) -> F64:
         """One kick (6,), or ``n`` kicks (n, 6), equal bit for bit to ``n`` single draws from the same ``rng``."""
-        z = rng.standard_normal(6 if n is None else (n, 6))
+        return self.kicks(rng.standard_normal(6 if n is None else (n, 6)))
+
+    def kicks(self, z: F64) -> F64:
+        """The kicks (..., 6) made from standard normals ``z`` (..., 6), elementwise, so normals drawn from several
+        streams into one array give each stream's :meth:`draw` bit for bit."""
         kicks = z * self._diagonal
         kicks[..., 3:] += self._cross * z[..., :3]
         return kicks
