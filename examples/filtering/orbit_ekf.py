@@ -28,7 +28,7 @@ from tag.propagation import EARTH_MU, TwoBodyOrbit, keplerian_to_cartesian
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)  # calendar epoch of the first fix
 DT = 10.0  # s, one fix every 10 s
-ACCEL_STD = 1e-6  # km/s^2 (1 mm/s^2), unmodelled accelerations
+ACCEL_PSD = 1e-11  # km^2/s^3, white-noise unmodelled accelerations (≈ 1 mm/s^2 held over 10 s)
 POS_STD = 0.01  # km (10 m) per axis
 VEL_STD = 0.01  # km/s (10 m/s), initial velocity uncertainty
 # LEO: [a, e, i, raan, argp, M] (km, rad); period ≈ 94.6 min.
@@ -48,7 +48,7 @@ def main() -> None:
     period = 2 * np.pi * np.sqrt(6878.0**3 / EARTH_MU)
     x0_true = LEO.copy()
     x0_true[3:] += VEL_STD * rng.standard_normal(3)  # the filter knows the velocity only roughly
-    run = simulate(x0_true, DT, ACCEL_STD, POS_STD, rng, t_max=period)
+    run = simulate(x0_true, DT, ACCEL_PSD, POS_STD, rng, t_max=period)
 
     zs = run.measurements[1:].copy()
     if args.outlier_step >= 0:

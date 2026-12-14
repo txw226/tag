@@ -14,7 +14,7 @@ LEO = np.array([6778.0, 0.0, 0.0, 0.0, 6.9, 3.6])  # km, km/s
 
 
 def _run_and_result(steps: int = 12) -> tuple[OrbitRun, FilterResult]:
-    run = simulate(LEO, 10.0, 1e-6, 0.01, np.random.default_rng(3), t_max=10.0 * (steps - 1))
+    run = simulate(LEO, 10.0, 1e-11, 0.01, np.random.default_rng(3), t_max=10.0 * (steps - 1))
     result = make_filter(run, velocity_guess=LEO[3:], velocity_std=0.01).filter(run.measurements[1:])
     return run, result
 

@@ -16,7 +16,7 @@ from tag.propagation import (
 
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 DT = 10.0  # s
-ACCEL_STD = 1e-6  # km/s^2 (1 mm/s^2)
+ACCEL_PSD = 1e-11  # km^2/s^3 (≈ 1 mm/s^2 held over 10 s)
 POS_STD = 0.01  # km (10 m)
 VEL_STD = 0.01  # km/s, initial velocity uncertainty
 
@@ -91,7 +91,7 @@ def test_the_same_manoeuvre_on_two_grids_gives_the_same_later_state():
 
 def test_virtual_chief_is_two_body_propagation_of_the_given_state_even_with_a_manoeuvre_at_time_zero():
     manoeuvres = {CHIEF: [Manoeuvre(0.0, [0.0, 1e-3, 0.0], frame="ric"), Manoeuvre(500.0, [1e-3, 0.0, 0.0])]}
-    run = simulate(EPOCH, {CHIEF: LEO}, DT, 1000.0, ACCEL_STD, POS_STD, np.random.default_rng(3), manoeuvres=manoeuvres)
+    run = simulate(EPOCH, {CHIEF: LEO}, DT, 1000.0, ACCEL_PSD, POS_STD, np.random.default_rng(3), manoeuvres=manoeuvres)
     virtual = run.virtual_chief(CHIEF)
     assert virtual.epoch == EPOCH
     assert virtual.covariances is None
@@ -103,14 +103,14 @@ def test_virtual_chief_is_two_body_propagation_of_the_given_state_even_with_a_ma
 def test_adding_a_satellite_does_not_change_the_first_ones_truth_or_fixes():
     manoeuvres = {CHIEF: [Manoeuvre(400.0, [1e-3, 0.0, 0.0])]}
     alone = simulate(
-        EPOCH, {CHIEF: LEO}, DT, 1000.0, ACCEL_STD, POS_STD, np.random.default_rng(5), manoeuvres=manoeuvres
+        EPOCH, {CHIEF: LEO}, DT, 1000.0, ACCEL_PSD, POS_STD, np.random.default_rng(5), manoeuvres=manoeuvres
     )
     both = simulate(
         EPOCH,
         {CHIEF: LEO, DEPUTY: LEO_2},
         DT,
         1000.0,
-        ACCEL_STD,
+        ACCEL_PSD,
         POS_STD,
         np.random.default_rng(5),
         manoeuvres=manoeuvres,
@@ -144,7 +144,7 @@ def test_manoeuvres_out_of_order_or_tied_are_rejected(times):
 
 def test_fixes_are_nan_off_rate_and_masking_does_not_shift_the_rng_stream():
     every = {
-        n: simulate(EPOCH, {CHIEF: LEO}, DT, 600.0, ACCEL_STD, POS_STD, np.random.default_rng(2), gnss_every=n)
+        n: simulate(EPOCH, {CHIEF: LEO}, DT, 600.0, ACCEL_PSD, POS_STD, np.random.default_rng(2), gnss_every=n)
         for n in (1, 6)
     }
     np.testing.assert_array_equal(every[6].truth[CHIEF].eci_states, every[1].truth[CHIEF].eci_states)
@@ -162,7 +162,7 @@ def golden_run():
         {CHIEF: LEO, DEPUTY: LEO_2},
         DT,
         60.0,
-        ACCEL_STD,
+        ACCEL_PSD,
         POS_STD,
         np.random.default_rng(42),
         manoeuvres=manoeuvres,
@@ -176,25 +176,25 @@ def test_golden_values_pin_a_short_fixed_seed_run():
     golden = {
         CHIEF: (
             [
-                -1294.0117605191990,
-                4034.0077844185898,
-                5344.8060727434204,
-                -7.3335797745710636,
-                -2.2737203450841315,
-                -6.2603331860738099e-03,
+                -1294.0118066162443,
+                4034.0080430802464,
+                5344.805562345765,
+                -7.333600840068366,
+                -2.2737073824159735,
+                -0.006273908421014407,
             ],
-            [-1293.9981476363512, 4034.0152131922664, 5344.815441265183],
+            [-1293.9945633098394, 4034.0049252233384, 5344.806195529468],
         ),
         DEPUTY: (
             [
-                -1299.5557349564529,
-                4028.5098980694333,
-                5340.2476919093751,
-                -7.3379738964430397,
-                -2.2777873031403790,
-                -9.0402188645288904e-03,
+                -1299.55561399964,
+                4028.5092223589813,
+                5340.247996694349,
+                -7.337984324355206,
+                -2.277797945181548,
+                -0.009044429107972776,
             ],
-            [-1299.5697596622172, 4028.524743070366, 5340.261395083917],
+            [-1299.5649498472471, 4028.515266867418, 5340.241409381244],
         ),
     }
     for sat, (state, fix) in golden.items():
@@ -203,7 +203,7 @@ def test_golden_values_pin_a_short_fixed_seed_run():
     controls = run.controls[CHIEF]
     assert np.isnan(np.delete(controls, 2, axis=0)).all()
     np.testing.assert_allclose(
-        controls[2], [-9.608650043115446e-04, -2.758117243618529e-04, 2.581348860415543e-05, 5.0], rtol=1e-12
+        controls[2], [-9.608644714089374e-04, -2.7581344927899695e-04, 2.581489455421293e-05, 5.0], rtol=1e-12
     )
 
 
@@ -214,28 +214,28 @@ def test_golden_ekf_with_the_manoeuvre_known():
     np.testing.assert_allclose(
         res.x_post[-1],
         [
-            -1294.0080417511067,
-            4034.013965982846,
-            5344.815347125573,
-            -7.3333402504463185,
-            -2.273672587140328,
-            -5.946105884968733e-03,
+            -1294.005777698682,
+            4034.0055345592755,
+            5344.797132473699,
+            -7.333482103373598,
+            -2.273938252959371,
+            -0.006439339733722107,
         ],
         rtol=1e-9,
     )
     np.testing.assert_allclose(
         np.diag(res.P_post[-1]),
         [
-            4.641958202289535e-05,
-            4.643101852572494e-05,
-            4.6440032867047736e-05,
-            3.588539322911617e-08,
-            3.5913774822536126e-08,
-            3.593737669830084e-08,
+            4.641996869465818e-05,
+            4.643140514057902e-05,
+            4.6440419310244406e-05,
+            3.5886879452328134e-08,
+            3.591526192538795e-08,
+            3.593886427481948e-08,
         ],
         rtol=1e-9,
     )
-    np.testing.assert_allclose(res.P_post[-1][0, 3], 1.0715567188871657e-06, rtol=1e-9)
+    np.testing.assert_allclose(res.P_post[-1][0, 3], 1.0715596592073112e-06, rtol=1e-9)
 
 
 def test_controls_line_up_with_the_manoeuvres_and_are_nan_elsewhere():
@@ -246,7 +246,7 @@ def test_controls_line_up_with_the_manoeuvres_and_are_nan_elsewhere():
         {CHIEF: LEO, DEPUTY: LEO_2},
         DT,
         3000.0,
-        ACCEL_STD,
+        ACCEL_PSD,
         POS_STD,
         np.random.default_rng(4),
         manoeuvres=manoeuvres,
@@ -272,7 +272,7 @@ def test_two_manoeuvres_of_one_satellite_in_one_step_are_rejected():
 
 
 def test_make_filter_starts_at_the_satellites_first_fix_and_rejects_non_elliptic_posteriors():
-    run = simulate(EPOCH, {CHIEF: LEO, DEPUTY: LEO_2}, DT, 100.0, ACCEL_STD, POS_STD, np.random.default_rng(6))
+    run = simulate(EPOCH, {CHIEF: LEO, DEPUTY: LEO_2}, DT, 100.0, ACCEL_PSD, POS_STD, np.random.default_rng(6))
     ekf = make_filter(run, DEPUTY, velocity_guess=LEO_2[3:], velocity_std=0.01, max_consecutive_unabsorbed=3)
     np.testing.assert_array_equal(ekf.x, np.concatenate([run.measurements[DEPUTY][0], LEO_2[3:]]))
     np.testing.assert_array_equal(np.diag(ekf.P), [POS_STD**2] * 3 + [0.01**2] * 3)
@@ -299,7 +299,7 @@ def nees_runs(known: bool, runs: int = 30, seed: int = 7) -> NDArray:
         x0 = LEO.copy()
         x0[3:] += VEL_STD * rng.standard_normal(3)
         run = simulate(
-            EPOCH, {CHIEF: x0}, DT, NEES_T_MAX, ACCEL_STD, POS_STD, rng, manoeuvres={CHIEF: [NEES_MANOEUVRE]}
+            EPOCH, {CHIEF: x0}, DT, NEES_T_MAX, ACCEL_PSD, POS_STD, rng, manoeuvres={CHIEF: [NEES_MANOEUVRE]}
         )
         ekf = make_filter(run, CHIEF, velocity_guess=LEO[3:], velocity_std=VEL_STD)
         res = ekf.filter(run.measurements[CHIEF][1:], us=run.controls[CHIEF] if known else None)
@@ -308,9 +308,10 @@ def nees_runs(known: bool, runs: int = 30, seed: int = 7) -> NDArray:
     return np.array(out)
 
 
-# Bounds from a 20-seed sweep (seeds 0-19): with the burn known, NEES pooled over the whole run gave 5.72-6.29 and
-# over the steps from the burn on 5.77-6.30; unmodelled, before the burn 5.54-6.40 and from the burn on 212-221.
-NEES_BOUNDS = (5.45, 6.6)
+# Bounds from a 20-seed sweep (seeds 0-19), white-noise acceleration truth: with the burn known, NEES pooled over the
+# whole run gave 5.65-6.25 and over the steps from the burn on 5.40-6.48; unmodelled, before the burn 5.27-6.31 and
+# from the burn on 213-221.
+NEES_BOUNDS = (5.1, 6.8)
 
 
 def test_nees_is_consistent_through_a_known_manoeuvre():

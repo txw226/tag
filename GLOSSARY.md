@@ -179,3 +179,7 @@ _Avoid_: Judge, reward function (one thing the referee computes)
 **Time of validity**:
 The time an estimate or measurement describes, as opposed to when it was made or received.
 _Avoid_: Timestamp (ambiguous between the two), age
+
+**White-noise acceleration**:
+The truth's unmodelled forces: a continuous random acceleration with spectral density q per axis (km²/s³), so the velocity variance grows by q every second whatever the step. The truth draws its exact position/velocity kick per base tick and a filter's process noise over any interval follows from the same q.
+_Avoid_: Gusts (the projectile sims' piecewise-constant acceleration, which depends on the step), process noise (the filter's model of it)

@@ -50,6 +50,7 @@ from tag.propagation.ric import (
     vector_to_ric,
 )
 from tag.propagation.sun import sun_direction
+from tag.propagation.white_noise import WhiteNoiseAcceleration, white_noise_acceleration_covariance
 
 # The anomaly kinds the Keplerian converters accept.
 type AnomalyKind = Literal["mean", "true", "eccentric"]
@@ -82,6 +83,7 @@ __all__ = [
     "ManoeuvrePlan",
     "Satellite",
     "TwoBodyOrbit",
+    "WhiteNoiseAcceleration",
     "cartesian_to_equinoctial",
     "cartesian_to_keplerian",
     "check_manoeuvre_times",
@@ -107,4 +109,5 @@ __all__ = [
     "sun_direction",
     "vector_from_ric",
     "vector_to_ric",
+    "white_noise_acceleration_covariance",
 ]

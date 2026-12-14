@@ -5,7 +5,8 @@ Model:
     z_k = h(x_k) + v_k,            v_k ~ N(0, R)
 
 Variable intervals: ``predict(u, dt)`` calls ``f(x, u, dt)`` and ``F_jac(x, u, dt)`` and adds
-``Q(dt)`` when ``Q`` is a function of ``dt`` (a matrix ``Q`` is used as is). Without a ``dt``
+``Q(x, u, dt)`` when ``Q`` is a function (a matrix ``Q`` is used as is); like ``f``, it gets the
+previous posterior, so a model can make its process noise depend on the trajectory. Without a ``dt``
 the filter's fixed ``dt`` (a constructor argument) is used the same way, and with neither
 ``f(x, u)``/``F_jac(x, u)`` are called and ``Q`` must be a matrix, as for the fixed-step sims.
 
@@ -39,7 +40,8 @@ from tag.filtering.kalman._base import (
 
 # f(x, u) for a fixed step, or f(x, u, dt) for a filter predicting over a dt (see the module docstring).
 TransitionFn = Callable[..., ArrayLike]
-ProcessNoiseFn = Callable[[float], ArrayLike]
+# Q(x, u, dt): process noise over the predict's dt from the previous posterior x, with control u.
+ProcessNoiseFn = Callable[[NDArray, NDArray | None, float], ArrayLike]
 MeasurementFn = Callable[[NDArray], ArrayLike]
 ResidualFn = Callable[[NDArray, NDArray], ArrayLike]
 
@@ -85,8 +87,9 @@ class ExtendedKalmanFilter(KalmanFilterBase):
         f: transition ``f(x, u) -> x_next``; ``u`` is None when no control is given.
         h: default measurement ``h(x) -> z_pred``. Optional: without it, every
             update needs a ``sensor``.
-        Q: (n, n) process noise covariance, or a function ``Q(dt) -> (n, n)`` of the
-            predict's ``dt`` (then every predict needs a ``dt``, its own or the filter's).
+        Q: (n, n) process noise covariance, or a function ``Q(x, u, dt) -> (n, n)`` of the
+            previous posterior, the control and the predict's ``dt`` (then every predict needs a
+            ``dt``, its own or the filter's).
         R: (m, m) measurement noise covariance for ``h``; required with ``h``.
         x0: (n,) initial state estimate.
         P0: (n, n) initial state covariance.
@@ -174,7 +177,7 @@ class ExtendedKalmanFilter(KalmanFilterBase):
         if callable(self.Q):
             if dt is None:
                 raise ValueError("Q is a function of dt: predict needs a dt (or give the filter a fixed dt)")
-            Q = _as_matrix("Q(dt)", self.Q(dt), (n, n))
+            Q = _as_matrix("Q(x, u, dt)", self.Q(x, u, dt), (n, n))
         else:
             Q = self.Q
 

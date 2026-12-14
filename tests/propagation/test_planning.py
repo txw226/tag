@@ -166,7 +166,7 @@ def test_a_shifted_plan_flies_in_the_formation_sim() -> None:
         {chief_sat: CHIEF, deputy_sat: DEPUTY},
         dt=10.0,
         t_max=t0 + tof,
-        accel_noise_std=0.0,
+        accel_psd=0.0,
         position_noise_std=0.0,
         rng=np.random.default_rng(0),
         manoeuvres={deputy_sat: plan.shifted(t0).manoeuvres},
