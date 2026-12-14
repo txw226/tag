@@ -110,8 +110,9 @@ class FlightSoftwareInput:
 
 @dataclass(frozen=True)
 class FlightSoftwareOutput:
-    """What a flight software returns from a wake: the full list of its pending commanded manoeuvres (replacing
-    what the world holds for its satellite; empty for none), and its report for the recorder: estimates (each at its
+    """What a flight software returns from a wake: the full list of its pending commanded manoeuvres (ECI, in time
+    order, after the wake and at most one per base tick; replacing what the world holds for its satellite, so an
+    empty list cancels them all), and its report for the recorder: estimates (each at its
     time of validity) and the updates made this wake."""
 
     commands: tuple[Manoeuvre, ...] = ()

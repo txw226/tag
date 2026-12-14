@@ -4,10 +4,12 @@ Time is the integer tick count k; ``t_k = k * base_tick`` is computed here and n
 and two runs that agree on k agree on t bit for bit. Every period (sensor, flight software wake, log) is given in
 seconds and must be a whole multiple of the base tick (to a relative 1e-9); it is then held as an integer tick
 count.
+Event times (a manoeuvre's) map to the tick whose step holds them and their offset into it (:meth:`Clock.tick_of`).
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -63,3 +65,18 @@ class Clock:
         """Seconds from tick ``k_from`` to ``k_to``, ``(k_to - k_from) * base_tick``: equal tick counts give equal
         intervals bit for bit, wherever they start."""
         return (k_to - k_from) * self.base_tick
+
+    def tick_of(self, t: float) -> tuple[int, float]:
+        """The step holding event time ``t`` (s) and the offset into it: ``(k, tau)`` with ``t`` in (t_{k-1}, t_k]
+        and ``tau = t - t_{k-1}`` in (0, base_tick]. An event on a tick, t = t_k, is at the end of step k
+        (``tau = base_tick`` exactly, so the state at t_k is post-event); ``tau`` is capped at ``base_tick``, since
+        ``t_k - t_{k-1}`` can round away from it (e.g. base tick 0.1). t <= 0 gives k = 0 (no step holds it)."""
+        k = max(0, math.ceil(t / self.base_tick))
+        while self.time(k) < t:
+            k += 1
+        while k > 0 and self.time(k - 1) >= t:
+            k -= 1
+        if k == 0:
+            return 0, self.base_tick
+        tau = self.base_tick if t >= self.time(k) else min(t - self.time(k - 1), self.base_tick)
+        return k, tau

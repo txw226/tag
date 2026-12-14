@@ -20,11 +20,13 @@ from tag.mission.flight_software import OpenLoopFlightSoftware
 from tag.mission.mission import Mission, Scenario
 from tag.mission.navigation import ColdStart, OrbitTracker
 from tag.mission.recorder import FilterLog, MissionLog
+from tag.mission.schedule import CommandSchedule
 from tag.mission.sensors import GnssSensor, TrueSensor
 
 __all__ = [
     "Clock",
     "ColdStart",
+    "CommandSchedule",
     "Estimate",
     "FilterLog",
     "FlightSoftware",

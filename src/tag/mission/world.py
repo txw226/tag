@@ -2,9 +2,10 @@
 
 Per satellite it holds the true ECI state, steps it one base tick at a time with the shared burn-step propagation
 (two-body) plus that tick's white-noise acceleration kick, and holds the true sensor models, which measure the truth
-snapshot at their exact times. At reset it draws each owner's initial knowledge of a target from the truth. Each
-satellite's truth noise, each sensor's noise and each initial-knowledge draw come from its own random stream, keyed by
-name (:mod:`tag.mission._random`).
+snapshot at their exact times. It carries out each satellite's commanded manoeuvres (ECI, pointed onboard by its
+flight software) at their exact times within the tick. At reset it draws each owner's initial knowledge of a target
+from the truth. Each satellite's truth noise, each sensor's noise and each initial-knowledge draw come from its own
+random stream, keyed by name (:mod:`tag.mission._random`).
 
 Truth is kept as one (S, 6) array, so stepping it is a function of arrays (a batched or compiled step can replace
 :meth:`World.advance` without changing the API).
@@ -21,6 +22,7 @@ from tag.mission._frozen import F64, read_only
 from tag.mission._random import stream
 from tag.mission.boundary import InitialKnowledge, Measurement
 from tag.mission.clock import Clock
+from tag.mission.schedule import check_commands
 from tag.mission.sensors import TrueSensor
 from tag.propagation import EARTH_MU, Manoeuvre, Satellite, WhiteNoiseAcceleration, propagate_burn_step
 
@@ -62,6 +64,7 @@ class World:
                     raise ValueError(f"sensor {sensor.name!r}: {role} {getattr(sensor, role)!r} is not in the world")
         self._sensor_ticks = [clock.ticks(s.period, f"period of sensor {s.name!r}") for s in self.sensors]
         self._sensor_rngs = [stream(seed, "sensor", s.name) for s in self.sensors]
+        self._commands: list[dict[int, Manoeuvre]] = [{} for _ in self.satellites]
         self.k = 0
 
     @property
@@ -96,17 +99,37 @@ class World:
         return InitialKnowledge(target=target, k=self.k, t=self.clock.time(self.k), x=x, P=P)
 
     def set_commands(self, satellite: Satellite, commands: Sequence[Manoeuvre]) -> None:
-        """Replace ``satellite``'s pending commanded manoeuvres. Executing them is #76's; until then a non-empty list
-        raises ``NotImplementedError``."""
-        if commands:
-            raise NotImplementedError("executing commanded manoeuvres arrives with the command schedule (#76)")
+        """Replace ``satellite``'s pending commanded manoeuvres with ``commands`` (ECI, time order). Raises
+        ``ValueError`` for a RIC command (a flight software points its burns itself), one at or before the current
+        tick, times not strictly increasing, or two in one base tick."""
+        for m in commands:
+            if m.frame != "eci":
+                raise ValueError(
+                    f"{satellite.name} commanded a {m.frame!r} manoeuvre at t = {m.t} s; commands reach the world in "
+                    "ECI (the flight software points them with its own estimate)"
+                )
+        commands = tuple(commands)
+        check_commands(self.clock, self.k, commands, f"commanded for {satellite.name}")
+        self._commands[self._index[satellite]] = {self.clock.tick_of(m.t)[0]: m for m in commands}
 
-    def advance(self) -> None:
-        """Step every satellite's truth from tick k to k + 1: two-body over the base tick, plus its noise kick."""
+    def advance(self) -> tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...]:
+        """Step every satellite's truth from tick k to k + 1: two-body over the base tick through any commanded
+        manoeuvre in (t_k, t_{k+1}] at its exact offset, plus its noise kick. Returns ``(satellite, commanded,
+        executed)`` for each manoeuvre carried out (executed = commanded: no execution error yet)."""
         dt = self.clock.base_tick
+        k = self.k + 1
+        done = []
         for i, rng in enumerate(self._truth_rngs):
-            self._states[i] = propagate_burn_step(self._states[i], dt, mu=self.mu) + self._noise.draw(rng)
-        self.k += 1
+            command = self._commands[i].pop(k, None)
+            if command is None:
+                x = propagate_burn_step(self._states[i], dt, mu=self.mu)
+            else:
+                tau = self.clock.tick_of(command.t)[1]
+                x = propagate_burn_step(self._states[i], dt, command.dv, tau, mu=self.mu)
+                done.append((self.satellites[i], command, command))
+            self._states[i] = x + self._noise.draw(rng)
+        self.k = k
+        return tuple(done)
 
     def measure(self) -> tuple[Measurement, ...]:
         """The measurements of every sensor due at the current tick, from the truth snapshot, in sensor order."""
