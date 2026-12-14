@@ -47,7 +47,7 @@ DT = 10.0  # s, grid step
 COAST = 300.0  # s, the deputies coast this long before planning and departing (a grid time)
 TOF = 1800.0  # s, time of flight of every plan (a multiple of DT, so arrival is a grid time)
 AFTER = 600.0  # s, the run goes on this long after arrival
-ACCEL_STD = 1e-8  # km/s^2 (0.01 mm/s^2), unmodelled accelerations
+ACCEL_PSD = 1e-15  # km^2/s^3, white-noise unmodelled accelerations (≈ 0.01 mm/s^2 held over 10 s)
 POS_STD = 0.01  # km, fix noise (the fixes aren't used here)
 CHIEF = np.array([6778.0, 0.0, 0.0, 0.0, 6.9, 3.6])  # km, km/s: slightly eccentric, inclined LEO
 DEPUTY = np.array([6777.0, -20.0, 5.0, 0.02, 6.9, 3.6])  # a few tens of km away
@@ -65,7 +65,7 @@ def fly(seed: int, plans: dict[str, ManoeuvrePlan] | None) -> FormationRun:
         {SATELLITES["chief"]: CHIEF, **{SATELLITES[name]: DEPUTY for name in NAMES}},
         DT,
         COAST + TOF + AFTER,
-        ACCEL_STD,
+        ACCEL_PSD,
         POS_STD,
         np.random.default_rng(seed),
         manoeuvres=manoeuvres,

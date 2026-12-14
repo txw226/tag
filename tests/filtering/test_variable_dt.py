@@ -9,7 +9,7 @@ from tag.filtering.sims.orbit import simulate
 from tag.propagation import keplerian_to_cartesian
 
 DT = 10.0  # s
-ACCEL_STD = 1e-6  # km/s^2
+ACCEL_PSD = 1e-11  # km^2/s^3
 POS_STD = 0.01  # km
 LEO = keplerian_to_cartesian([6878.0, 0.01, np.radians(51.6), 0.3, 1.0, 0.5])
 
@@ -29,7 +29,7 @@ def _constant_velocity_filter(Q, dt=None):
 
 
 def test_stepwise_predict_with_explicit_dt_equals_the_fixed_dt_batch_filter_bit_for_bit():
-    run = simulate(LEO, DT, ACCEL_STD, POS_STD, np.random.default_rng(3), t_max=600.0)
+    run = simulate(LEO, DT, ACCEL_PSD, POS_STD, np.random.default_rng(3), t_max=600.0)
     zs = run.measurements[1:].copy()
     zs[5:8] = np.nan
     batch = make_orbit_filter(run.model, run.measurements[0], LEO[3:], 0.01).filter(zs)
@@ -45,20 +45,20 @@ def test_stepwise_predict_with_explicit_dt_equals_the_fixed_dt_batch_filter_bit_
 
 
 def test_orbit_filter_predicts_over_any_dt_with_that_intervals_transition_and_process_noise():
-    model = make_orbit_model(DT, ACCEL_STD, POS_STD)
+    model = make_orbit_model(DT, ACCEL_PSD, POS_STD)
     ekf = make_orbit_filter(model, LEO[:3], LEO[3:], 0.01)
     x, P = ekf.x.copy(), ekf.P.copy()
     ekf.predict(dt=25.0)
     F = model.F_jac(x, None, 25.0)
     np.testing.assert_array_equal(ekf.x, model.f(x, None, 25.0))
-    np.testing.assert_allclose(ekf.P, F @ P @ F.T + model.process_noise(25.0), rtol=1e-15, atol=0)
+    np.testing.assert_allclose(ekf.P, F @ P @ F.T + model.process_noise(x, None, 25.0), rtol=1e-15, atol=0)
 
 
-def test_callable_process_noise_is_evaluated_at_each_predicts_dt():
+def test_callable_process_noise_is_evaluated_at_each_predicts_previous_posterior_control_and_dt():
     calls = []
 
-    def Q(dt):
-        calls.append(dt)
+    def Q(x, u, dt):
+        calls.append((x.tolist(), None if u is None else u.tolist(), dt))
         return dt * np.eye(2)
 
     ekf = _constant_velocity_filter(Q)
@@ -66,12 +66,12 @@ def test_callable_process_noise_is_evaluated_at_each_predicts_dt():
     # F = [[1, 2], [0, 1]]: F I F^T = [[5, 2], [2, 1]], plus Q(2) = 2 I.
     np.testing.assert_array_equal(ekf.P, [[7.0, 2.0], [2.0, 3.0]])
     np.testing.assert_array_equal(ekf.x, [4.0, 2.0])
-    ekf.predict(dt=0.5)
-    assert calls == [2.0, 0.5]
+    ekf.predict([7.0], dt=0.5)
+    assert calls == [([0.0, 2.0], None, 2.0), ([4.0, 2.0], [7.0], 0.5)]
 
 
 def test_without_a_dt_predict_uses_the_filters_fixed_dt():
-    ekf = _constant_velocity_filter(lambda dt: dt * np.eye(2), dt=2.0)
+    ekf = _constant_velocity_filter(lambda x, u, dt: dt * np.eye(2), dt=2.0)
     ekf.predict()
     np.testing.assert_array_equal(ekf.P, [[7.0, 2.0], [2.0, 3.0]])
     np.testing.assert_array_equal(ekf.x, [4.0, 2.0])
@@ -97,7 +97,7 @@ def test_numerical_jacobian_differentiates_the_transition_over_the_given_dt():
 
 
 def test_callable_process_noise_without_any_dt_raises():
-    ekf = _constant_velocity_filter(lambda dt: dt * np.eye(2))
+    ekf = _constant_velocity_filter(lambda x, u, dt: dt * np.eye(2))
     with pytest.raises(ValueError, match="dt"):
         ekf.predict()
 
@@ -112,7 +112,7 @@ def test_bad_dt_raises(dt):
 
 def test_callable_process_noise_of_the_wrong_shape_raises():
     with pytest.raises(ValueError, match="Q"):
-        _constant_velocity_filter(lambda dt: np.eye(3)).predict(dt=1.0)
+        _constant_velocity_filter(lambda x, u, dt: np.eye(3)).predict(dt=1.0)
 
 
 def test_linear_filter_refuses_a_dt():

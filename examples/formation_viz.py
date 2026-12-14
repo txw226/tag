@@ -35,7 +35,7 @@ A = 6878.0  # km, semi-major axis (period ≈ 94.6 min)
 ORBITS = 1.5  # run length in periods
 MANOEUVRE_AT = 1.0 / 3.0  # fraction of the run at which the chief burns
 DV = 0.1e-3  # km/s (0.1 m/s) prograde
-ACCEL_STD = 1e-7  # km/s^2 (0.1 mm/s^2), unmodelled accelerations
+ACCEL_PSD = 1e-13  # km^2/s^3, white-noise unmodelled accelerations (≈ 0.1 mm/s^2 held over 10 s)
 POS_STD = 0.2  # km (200 m) per axis
 FIX_EVERY = 12  # one fix every 2 min
 VEL_STD = 2e-3  # km/s (2 m/s), the filter's initial velocity uncertainty
@@ -61,7 +61,7 @@ def main() -> None:
         {chief: CHIEF, deputy: DEPUTY},
         DT,
         t_max,
-        ACCEL_STD,
+        ACCEL_PSD,
         POS_STD,
         rng,
         manoeuvres={chief: [Manoeuvre(t_manoeuvre, [0.0, DV, 0.0], frame="ric")]},

@@ -8,8 +8,13 @@ its closed-form state transition matrix, both from
 :func:`~tag.propagation.propagate_burn_step_with_stm`; ``dt = None`` means the model's own
 ``dt``. Both take an optional control ``u = [dv_x, dv_y, dv_z (ECI), tau]``, a known impulsive
 manoeuvre ``tau`` in (0, dt] seconds into the interval; ``None`` or an all-NaN row is no burn.
-The process noise ``process_noise(dt) = sigma^2 Gamma Gamma^T`` is that of a random
-acceleration held constant over the interval. The measurement is a 3D
+The process noise ``process_noise(x, u, dt)`` is that of a white-noise acceleration of spectral
+density ``accel_psd`` (:func:`~tag.propagation.white_noise_acceleration_covariance`, the formula
+the truth's kicks come from), over intervals up to ``max_substep`` (default 10 s). That free-particle
+formula ignores gravity's coupling, a relative error growing as (n dt)^2 (about 0.1 after 300 s in
+LEO), so a longer interval is split into equal sub-steps along the trajectory from ``x`` (through
+the burn in ``u``, if any): each sub-step's noise is added at its end and carried to the interval's
+end through the state transition matrices. The mean and ``F_jac`` stay one exact step. The measurement is a 3D
 :class:`~tag.filtering.sensors.GnssPosition` fix. An EKF update can produce a posterior that
 is not an elliptic orbit (e >= 1, e.g. from a wild measurement), which ``TwoBodyOrbit`` cannot
 propagate; :func:`make_orbit_filter` therefore rejects such posteriors with
@@ -18,6 +23,7 @@ propagate; :func:`make_orbit_filter` therefore rejects such posteriors with
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -25,7 +31,12 @@ from numpy.typing import ArrayLike, NDArray
 
 from tag.filtering.kalman import ExtendedKalmanFilter
 from tag.filtering.sensors import GnssPosition
-from tag.propagation import EARTH_MU, TwoBodyOrbit, propagate_burn_step_with_stm
+from tag.propagation import (
+    EARTH_MU,
+    TwoBodyOrbit,
+    propagate_burn_step_with_stm,
+    white_noise_acceleration_covariance,
+)
 
 __all__ = ["OrbitModel", "is_elliptic", "make_orbit_filter", "make_orbit_model"]
 
@@ -39,18 +50,13 @@ def is_elliptic(x: ArrayLike, mu: float = EARTH_MU) -> bool:
     return True
 
 
-def _noise_gain(dt: float) -> NDArray:
-    """(6, 3) map from an acceleration held over ``dt`` into the state change."""
-    h = 0.5 * dt**2
-    return np.vstack([h * np.eye(3), dt * np.eye(3)])
-
-
 @dataclass
 class OrbitModel:
     dt: float  # the fixed interval used when a call passes no dt
     mu: float
-    accel_noise_std: float  # km/s^2 per axis, held over each interval
+    accel_psd: float  # km^2/s^3 per axis, spectral density of the white-noise acceleration
     gnss: GnssPosition
+    max_substep: float = 10.0  # s, longest interval the process noise takes in one free-particle step
     # One-entry cache, so the EKF's f and F_jac for the same x, u and dt share one
     # propagation. Keyed on dt and mu too, so another dt or a reassigned mu can't serve a stale result.
     _cache_key: tuple[bytes, float, float, bytes | None] | None = field(
@@ -58,20 +64,45 @@ class OrbitModel:
     )
     _cache: tuple[NDArray, NDArray] | None = field(default=None, init=False, repr=False, compare=False)
 
-    @property
-    def Gamma(self) -> NDArray:
-        """(6, 3) noise gain over the model's ``dt``."""
-        return _noise_gain(self.dt)
+    def __post_init__(self) -> None:
+        if not (self.max_substep > 0):  # also rejects NaN; inf means never split
+            raise ValueError(f"max_substep must be > 0, got {self.max_substep}")
 
     @property
     def Q(self) -> NDArray:
-        """(6, 6) process noise over the model's ``dt``."""
-        return self.process_noise()
+        """(6, 6) free-particle process noise over the model's ``dt`` (no sub-stepping, so state-free)."""
+        return white_noise_acceleration_covariance(self.accel_psd, self.dt)
 
-    def process_noise(self, dt: float | None = None) -> NDArray:
-        """(6, 6) process noise ``sigma^2 Gamma Gamma^T`` over ``dt`` (default: the model's)."""
-        Gamma = _noise_gain(self.dt if dt is None else dt)
-        return self.accel_noise_std**2 * Gamma @ Gamma.T
+    def process_noise(self, x: ArrayLike, u: ArrayLike | None = None, dt: float | None = None) -> NDArray:
+        """(6, 6) process noise over ``dt`` (default: the model's) from state ``x``, through the burn in ``u``.
+
+        Up to ``max_substep`` it is :func:`~tag.propagation.white_noise_acceleration_covariance` ``(accel_psd,
+        dt)`` (``x`` and ``u`` unused); a longer ``dt`` is split into ``ceil(dt / max_substep)`` equal sub-steps,
+        ``P <- Phi P Phi^T + Q(h)`` along the trajectory from ``x``, starting from zero. Raises ``ValueError``
+        for a bad ``u`` (as :meth:`f`).
+        """
+        dt = self.dt if dt is None else float(dt)
+        control = self._manoeuvre_control(u)
+        if control is not None and not 0.0 < control[3] <= dt:
+            raise ValueError(f"burn offset tau must be in (0, dt] = (0, {dt}], got {control[3]}")
+        # A relative 1e-12 slack, so a dt that rounds a hair above a multiple of max_substep isn't split once more.
+        steps = max(1, math.ceil(dt / self.max_substep * (1.0 - 1e-12)))
+        if steps == 1:
+            return white_noise_acceleration_covariance(self.accel_psd, dt)
+        state = np.array(x, dtype=float).reshape(6)
+        P = np.zeros((6, 6))
+        start = 0.0
+        for i in range(1, steps + 1):
+            end = dt if i == steps else dt * i / steps
+            h = end - start
+            if control is not None and start < control[3] <= end:
+                tau = min(control[3] - start, h)
+                state, phi = propagate_burn_step_with_stm(state, h, control[:3], tau, mu=self.mu)
+            else:
+                state, phi = propagate_burn_step_with_stm(state, h, mu=self.mu)
+            P = phi @ P @ phi.T + white_noise_acceleration_covariance(self.accel_psd, h)
+            start = end
+        return P
 
     def _manoeuvre_control(self, u: ArrayLike | None) -> NDArray | None:
         """Control ``[dv_x, dv_y, dv_z, tau]`` of shape (4,), all finite, or None for no burn (``None`` or all
@@ -124,19 +155,22 @@ class OrbitModel:
 
 def make_orbit_model(
     dt: float,
-    accel_noise_std: float,
+    accel_psd: float,
     position_noise_std: float,
     mu: float = EARTH_MU,
     gnss_every: int = 1,
+    max_substep: float = 10.0,
 ) -> OrbitModel:
-    """Orbit filter model: two-body dynamics with fixed interval ``dt``, white acceleration noise
-    ``accel_noise_std`` (km/s^2, per axis, constant over each interval), and a 3D position fix
-    with noise ``position_noise_std`` (km, per axis) every ``gnss_every`` steps."""
+    """Orbit filter model: two-body dynamics with fixed interval ``dt``, a white-noise acceleration of
+    spectral density ``accel_psd`` (km^2/s^3, per axis; process noise sub-stepped past ``max_substep``
+    seconds), and a 3D position fix with noise ``position_noise_std`` (km, per axis) every
+    ``gnss_every`` steps."""
     return OrbitModel(
         dt=dt,
         mu=mu,
-        accel_noise_std=accel_noise_std,
+        accel_psd=accel_psd,
         gnss=GnssPosition(position_noise_std, every=gnss_every, dim=3),
+        max_substep=max_substep,
     )
 
 

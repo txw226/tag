@@ -1,13 +1,13 @@
 """Several satellites flying together from one calendar epoch, with impulsive manoeuvres and 3D position fixes.
 
 Each satellite follows the orbit sim (:mod:`tag.filtering.sims.orbit`): state ``[x, y, z, vx, vy, vz]`` in km and km/s
-(ECI), two-body motion plus a random acceleration held over each step, and a 3D
+(ECI), two-body motion plus a white-noise acceleration kicking it once per step, and a 3D
 :class:`~tag.filtering.sensors.GnssPosition` fix. All satellites share one time grid, the acceleration noise and the
 fix settings, and one :class:`~tag.filtering.models.OrbitModel`.
 
 A satellite's truth steps with :func:`~tag.propagation.propagate_burn_step`, the same propagation as the orbit model's
 control transition (``model.f(x, u)``): through any manoeuvre in the step (a RIC Δv rotated to ECI with the true
-pre-burn state), then the step's noise kick ``Gamma @ a`` at the end, so the truth and a filter told about the manoeuvre model a burn step identically. A manoeuvre on a grid time is in the
+pre-burn state), then the step's white-noise acceleration kick at the end, so the truth and a filter told about the manoeuvre model a burn step identically. A manoeuvre on a grid time is in the
 step ending there (``tau = dt``), so that row is post-burn; one at time zero is applied to row 0. A satellite may burn
 at most once per step, the control model's limit. Each satellite draws its noise from its own child of ``rng.spawn``,
 so adding a satellite doesn't change another's truth or fixes.
@@ -35,6 +35,7 @@ from tag.propagation import (
     Manoeuvre,
     Satellite,
     TwoBodyOrbit,
+    WhiteNoiseAcceleration,
     check_manoeuvre_times,
     propagate_burn_step,
 )
@@ -70,7 +71,7 @@ def simulate(
     initial_states: Mapping[Satellite, ArrayLike],
     dt: float,
     t_max: float,
-    accel_noise_std: float,
+    accel_psd: float,
     position_noise_std: float,
     rng: np.random.Generator,
     manoeuvres: Mapping[Satellite, Sequence[Manoeuvre]] = _NO_MANOEUVRES,
@@ -80,7 +81,7 @@ def simulate(
     """Simulate every satellite from its ECI state at ``epoch`` (t = 0) to ``t_max`` on a grid of step ``dt``.
 
     ``manoeuvres`` maps a satellite to its manoeuvres (times in s from ``epoch``, strictly increasing). Noise settings
-    (km/s^2 and km, per axis) and the fix rate are shared, as in :func:`tag.filtering.sims.orbit.simulate`.
+    (km^2/s^3 and km, per axis) and the fix rate are shared, as in :func:`tag.filtering.sims.orbit.simulate`.
 
     ``run.controls[sat]`` holds each step's manoeuvre as the orbit model's control (Δv rotated to ECI with the true
     pre-burn state, and its offset ``tau`` into the step), aligned with ``run.measurements[sat][1:]``: pass it as
@@ -91,7 +92,7 @@ def simulate(
     ``initial_states``; ``HyperbolicOrbitError`` if an initial state (or, improbably, a noisy or post-burn truth state)
     is not an elliptic orbit.
     """
-    model = make_orbit_model(dt, accel_noise_std, position_noise_std, mu, gnss_every)
+    model = make_orbit_model(dt, accel_psd, position_noise_std, mu, gnss_every)
     n_steps = round(t_max / dt) + 1
     t = dt * np.arange(n_steps)
     satellites = tuple(initial_states)
@@ -99,7 +100,7 @@ def simulate(
     starts = {sat: np.array(initial_states[sat], dtype=float).reshape(6) for sat in satellites}
     truth, measurements, controls = {}, {}, {}
     for sat, child in zip(satellites, rng.spawn(len(satellites)), strict=True):
-        states, controls[sat] = _true_states(model, t, starts[sat], schedule[sat], accel_noise_std, child)
+        states, controls[sat] = _true_states(model, t, starts[sat], schedule[sat], accel_psd, child)
         truth[sat] = Ephemeris(epoch, t, states)
         measurements[sat] = model.gnss.measure_series(states, child)
     return FormationRun(
@@ -175,7 +176,7 @@ def _true_states(
     t: NDArray,
     x0: NDArray,
     manoeuvres: tuple[Manoeuvre, ...],
-    accel_noise_std: float,
+    accel_psd: float,
     rng: np.random.Generator,
 ) -> tuple[NDArray, NDArray]:
     """One satellite's truth on grid ``t`` and its controls (N - 1, 4): the control transition through each step's
@@ -183,18 +184,18 @@ def _true_states(
     by_step = dict(zip(_step_of(t, manoeuvres).tolist(), manoeuvres, strict=True))
     states = np.empty((t.size, 6))
     controls = np.full((t.size - 1, 4), np.nan)
+    noise = WhiteNoiseAcceleration(accel_psd, model.dt)
     x = x0.copy()
     if 0 in by_step:  # absorbed by the filter's initialization, so never a control
         x[3:] += by_step[0].dv_eci(x)
     states[0] = x
     for k in range(1, t.size):
-        gust = rng.normal(0.0, accel_noise_std, size=3)
         if k in by_step:
             u = controls[k - 1] = _control_row(model, x, t[k - 1], t[k], by_step[k])
             x = propagate_burn_step(x, model.dt, u[:3], float(u[3]), mu=model.mu)
         else:
             x = propagate_burn_step(x, model.dt, mu=model.mu)
-        x = x + model.Gamma @ gust
+        x = x + noise.draw(rng)
         states[k] = x
     return states, controls
 

@@ -16,7 +16,7 @@ from tag.propagation import (
 )
 
 DT = 10.0  # s
-ACCEL_STD = 1e-6  # km/s^2 (1 mm/s^2)
+ACCEL_PSD = 1e-11  # km^2/s^3 (≈ 1 mm/s^2 held over 10 s)
 POS_STD = 0.01  # km (10 m)
 VEL_STD = 0.01  # km/s, initial velocity uncertainty
 T_MAX = 1800.0  # s, a third of an orbit
@@ -26,7 +26,7 @@ LEO = keplerian_to_cartesian([6878.0, 0.01, np.radians(51.6), 0.3, 1.0, 0.5])
 
 
 def test_model_transition_is_two_body_and_its_jacobian_is_the_stm():
-    m = make_model(DT, ACCEL_STD, POS_STD)
+    m = make_model(DT, ACCEL_PSD, POS_STD)
     np.testing.assert_array_equal(m.f(LEO), TwoBodyOrbit(LEO, EARTH_MU).propagate(DT))
     # Relative to each column's scale: position columns (1/km) and velocity columns (s) differ by ~1e4.
     F, F_num = m.F_jac(LEO), numerical_jacobian(m.f, LEO)
@@ -44,8 +44,8 @@ def test_noise_free_simulation_is_pure_two_body_and_measures_position():
 
 def test_process_noise_matches_q():
     # Per-step kicks of the truth away from a noise-free step have covariance Q.
-    m = make_model(DT, ACCEL_STD, POS_STD)
-    run = simulate(LEO, DT, ACCEL_STD, POS_STD, np.random.default_rng(1), t_max=20_000.0)
+    m = make_model(DT, ACCEL_PSD, POS_STD)
+    run = simulate(LEO, DT, ACCEL_PSD, POS_STD, np.random.default_rng(1), t_max=20_000.0)
     kicks = run.truth[1:] - np.array([m.f(x) for x in run.truth[:-1]])
     sd = np.sqrt(np.diag(m.Q))
     np.testing.assert_allclose(kicks.std(axis=0), sd, rtol=0.1)
@@ -73,7 +73,7 @@ def nees_runs(q_scale: float = 1.0, runs: int = 50, seed: int = 7, outlier_step:
     for _ in range(runs):
         x0 = LEO.copy()
         x0[3:] += VEL_STD * rng.standard_normal(3)
-        run = simulate(x0, DT, ACCEL_STD, POS_STD, rng, t_max=T_MAX)
+        run = simulate(x0, DT, ACCEL_PSD, POS_STD, rng, t_max=T_MAX)
         zs = run.measurements[1:].copy()
         if outlier_step is not None:
             zs[outlier_step] *= 1000.0
@@ -89,8 +89,8 @@ def pooled_nees(q_scale: float = 1.0, seed: int = 7) -> float:
     return float(np.concatenate([nees for nees, _ in nees_runs(q_scale, seed=seed)]).mean())
 
 
-# Bounds chosen from a 20-seed sweep (seeds 0-19): correct Q gave 5.76-6.25, Q/4 gave
-# 12.86-13.94 and 4Q gave 3.81-4.14.
+# Bounds chosen from a 20-seed sweep (seeds 0-19), white-noise acceleration truth: correct Q gave 5.73-6.18, Q/4
+# gave 12.93-14.27 and 4Q gave 3.80-4.15.
 NEES_BOUNDS = (5.45, 6.6)
 
 
@@ -106,7 +106,7 @@ def test_nees_detects_mistuned_q(q_scale):
 
 
 OUTLIER_STEP = 89  # mid-arc, after the filter has converged
-# From a 20-seed sweep (seeds 0-19) of the NEES pooled over the steps after the outlier: 5.68-6.33.
+# From a 20-seed sweep (seeds 0-19) of the NEES pooled over the steps after the outlier: 5.76-6.39.
 POST_OUTLIER_NEES_BOUNDS = (5.35, 6.7)
 
 
@@ -122,7 +122,7 @@ def test_planted_outlier_is_a_rejected_update_and_the_filter_recovers():
 
 
 def test_without_the_hook_the_outlier_breaks_the_next_predict():
-    run = simulate(LEO, DT, ACCEL_STD, POS_STD, np.random.default_rng(3), t_max=T_MAX)
+    run = simulate(LEO, DT, ACCEL_PSD, POS_STD, np.random.default_rng(3), t_max=T_MAX)
     zs = run.measurements[1:].copy()
     zs[OUTLIER_STEP] *= 1000.0
     ekf = make_filter(run, velocity_guess=LEO[3:], velocity_std=VEL_STD)
@@ -142,7 +142,7 @@ GOLDEN_RTOL = 1e-9
 
 
 def golden_run():
-    return simulate(LEO, DT, ACCEL_STD, POS_STD, np.random.default_rng(2024), t_max=100.0)
+    return simulate(LEO, DT, ACCEL_PSD, POS_STD, np.random.default_rng(2024), t_max=100.0)
 
 
 def test_golden_simulation():
@@ -151,17 +151,17 @@ def test_golden_simulation():
     np.testing.assert_allclose(
         run.truth[-1],
         [
-            -1585.8835638691837,
-            3939.0561533826644,
-            5339.184677554722,
-            -7.260274754629287,
-            -2.4737919387095184,
-            -0.274696940499886,
+            -1585.8845454326056,
+            3939.056405130498,
+            5339.1853014770595,
+            -7.260282350123539,
+            -2.4737623769509782,
+            -0.2746929673967491,
         ],
         rtol=GOLDEN_RTOL,
     )
     np.testing.assert_allclose(
-        run.measurements[-1], [-1585.8896640484736, 3939.0484994954622, 5339.178357466529], rtol=GOLDEN_RTOL
+        run.measurements[-1], [-1585.880936651752, 3939.0491152471905, 5339.185534788135], rtol=GOLDEN_RTOL
     )
 
 
@@ -172,32 +172,32 @@ def test_golden_ekf():
     np.testing.assert_allclose(
         res.x_post[-1],
         [
-            -1585.8860839431431,
-            3939.0600948258507,
-            5339.180885032146,
-            -7.260288592677586,
-            -2.4737350925342136,
-            -0.2747841116223364,
+            -1585.8800910515472,
+            3939.061561233903,
+            5339.183428073398,
+            -7.260201490864083,
+            -2.47370078646773,
+            -0.27473413206237374,
         ],
         rtol=GOLDEN_RTOL,
     )
     np.testing.assert_allclose(
         np.diag(res.P_post[-1]),
         [
-            3.1868360828786406e-05,
-            3.189003954363962e-05,
-            3.190934326027729e-05,
-            9.430169531214218e-09,
-            9.448779021143815e-09,
-            9.466840243416571e-09,
+            3.186915371683242e-05,
+            3.189083174762951e-05,
+            3.1910134891305195e-05,
+            9.431092846715141e-09,
+            9.449702821008405e-09,
+            9.4677644473109e-09,
         ],
         rtol=GOLDEN_RTOL,
     )
-    np.testing.assert_allclose(res.P_post[-1][0, 3], 4.5795075996164434e-07, rtol=GOLDEN_RTOL)
+    np.testing.assert_allclose(res.P_post[-1][0, 3], 4.5795521356534214e-07, rtol=GOLDEN_RTOL)
 
 
 def test_model_follows_a_changed_dt_or_mu():
-    m = make_model(DT, ACCEL_STD, POS_STD)
+    m = make_model(DT, ACCEL_PSD, POS_STD)
     m.f(LEO)
     m.dt = 2 * DT
     np.testing.assert_array_equal(m.f(LEO), TwoBodyOrbit(LEO).propagate(2 * DT))
@@ -212,7 +212,7 @@ DV = np.array([2e-3, -1e-3, 5e-4])  # km/s
 
 @pytest.mark.parametrize("tau", [0.3 * DT, DT])
 def test_manoeuvre_transition_restarts_two_body_from_the_post_manoeuvre_state(tau):
-    m = make_model(DT, ACCEL_STD, POS_STD)
+    m = make_model(DT, ACCEL_PSD, POS_STD)
     pre = TwoBodyOrbit(LEO).propagate(tau)
     post = pre + np.concatenate([np.zeros(3), DV])
     expected = TwoBodyOrbit(post).propagate(DT - tau)
@@ -222,7 +222,7 @@ def test_manoeuvre_transition_restarts_two_body_from_the_post_manoeuvre_state(ta
 @pytest.mark.parametrize("frame", ["eci", "ric"])
 @pytest.mark.parametrize("tau", [0.3 * DT, DT])
 def test_manoeuvre_transition_matches_the_manoeuvre_aware_ephemeris_over_one_step(tau, frame):
-    m = make_model(DT, ACCEL_STD, POS_STD)
+    m = make_model(DT, ACCEL_PSD, POS_STD)
     manoeuvre = Manoeuvre(tau, DV, frame=frame)
     ephemeris = Ephemeris.from_two_body_orbit(
         TwoBodyOrbit(LEO), datetime(2026, 12, 11, 12, 0, tzinfo=UTC), [0.0, DT], [manoeuvre]
@@ -233,7 +233,7 @@ def test_manoeuvre_transition_matches_the_manoeuvre_aware_ephemeris_over_one_ste
 
 @pytest.mark.parametrize("tau", [0.3 * DT, DT])
 def test_manoeuvre_jacobian_matches_a_central_difference_of_the_transition(tau):
-    m = make_model(DT, ACCEL_STD, POS_STD)
+    m = make_model(DT, ACCEL_PSD, POS_STD)
     u = np.append(DV, tau)
     F, F_num = m.F_jac(LEO, u), numerical_jacobian(lambda x: m.f(x, u), LEO)
     np.testing.assert_allclose(F, F_num, rtol=0, atol=1e-6 * np.abs(F_num).max())
@@ -241,7 +241,7 @@ def test_manoeuvre_jacobian_matches_a_central_difference_of_the_transition(tau):
 
 @pytest.mark.parametrize("u", [None, np.full(4, np.nan)])
 def test_no_manoeuvre_control_is_bit_identical_to_no_control(u):
-    m = make_model(DT, ACCEL_STD, POS_STD)
+    m = make_model(DT, ACCEL_PSD, POS_STD)
     x, stm = TwoBodyOrbit(LEO, EARTH_MU).propagate_with_stm(DT)
     np.testing.assert_array_equal(m.f(LEO, u), x)
     np.testing.assert_array_equal(m.F_jac(LEO, u), stm)
@@ -261,7 +261,7 @@ def test_no_manoeuvre_control_is_bit_identical_to_no_control(u):
     ],
 )
 def test_bad_control_raises(u, match):
-    m = make_model(DT, ACCEL_STD, POS_STD)
+    m = make_model(DT, ACCEL_PSD, POS_STD)
     with pytest.raises(ValueError, match=match):
         m.f(LEO, u)
     with pytest.raises(ValueError, match=match):
@@ -278,7 +278,7 @@ def test_transition_and_jacobian_share_one_propagation_keyed_on_the_control(monk
         return propagate_burn_step_with_stm(*args, **kwargs)
 
     monkeypatch.setattr(orbit_module, "propagate_burn_step_with_stm", counting_propagate)
-    m = make_model(DT, ACCEL_STD, POS_STD)
+    m = make_model(DT, ACCEL_PSD, POS_STD)
     u = np.append(DV, 0.5 * DT)
     x_manoeuvre = m.f(LEO, u)
     assert len(propagations) == 1

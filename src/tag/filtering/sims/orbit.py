@@ -3,13 +3,12 @@
 State: [x, y, z, vx, vy, vz] in km and km/s (ECI), time in s, with
 ``mu`` in km^3/s^2 (default ``EARTH_MU``).
 
-The truth follows two-body motion plus a random acceleration held constant
-over each timestep (unmodelled forces). Each step is the exact two-body
+The truth follows two-body motion plus a white-noise acceleration of spectral
+density ``accel_psd`` (unmodelled forces). Each step is the exact two-body
 propagation of the previous state (:func:`~tag.propagation.propagate_burn_step`)
-plus that acceleration's kick ``Gamma @ a``, with the same ``Gamma`` as the
-projectile sims. This ignores gravity changing during the step, a relative
-error of about (n dt)^2 in the kick (1e-4 for LEO at 10 s), so the filter's
-``Q = sigma^2 Gamma Gamma^T`` matches the truth's noise.
+plus one exact correlated kick (:class:`~tag.propagation.WhiteNoiseAcceleration`).
+The kick ignores gravity changing during the step, a relative error of about
+(n dt)^2 (1e-4 for LEO at 10 s), so the filter's ``Q`` matches the truth's noise.
 
 The filter model (:class:`~tag.filtering.models.OrbitModel`, its elliptic-posterior check and
 the filter factory) lives in :mod:`tag.filtering.models`; :func:`make_filter` starts it from
@@ -25,7 +24,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from tag.filtering.kalman import ExtendedKalmanFilter
 from tag.filtering.models import OrbitModel, is_elliptic, make_orbit_filter, make_orbit_model
-from tag.propagation import EARTH_MU, propagate_burn_step
+from tag.propagation import EARTH_MU, WhiteNoiseAcceleration, propagate_burn_step
 
 __all__ = [
     "EARTH_MU",
@@ -48,19 +47,19 @@ class OrbitRun:
 
 def make_model(
     dt: float,
-    accel_noise_std: float,
+    accel_psd: float,
     position_noise_std: float,
     mu: float = EARTH_MU,
     gnss_every: int = 1,
 ) -> OrbitModel:
     """The orbit filter model the sim's truth matches: :func:`~tag.filtering.models.make_orbit_model`."""
-    return make_orbit_model(dt, accel_noise_std, position_noise_std, mu, gnss_every)
+    return make_orbit_model(dt, accel_psd, position_noise_std, mu, gnss_every)
 
 
 def simulate(
     x0: ArrayLike,
     dt: float,
-    accel_noise_std: float,
+    accel_psd: float,
     position_noise_std: float,
     rng: np.random.Generator,
     t_max: float,
@@ -73,14 +72,14 @@ def simulate(
     Raises ``HyperbolicOrbitError`` if ``x0`` (or, improbably, a noisy truth
     state) is not an elliptic orbit.
     """
-    m = make_model(dt, accel_noise_std, position_noise_std, mu, gnss_every)
+    m = make_model(dt, accel_psd, position_noise_std, mu, gnss_every)
     x = np.array(x0, dtype=float).reshape(6)
     n_steps = round(t_max / dt) + 1
     truth = np.empty((n_steps, 6))
     truth[0] = x
+    noise = WhiteNoiseAcceleration(accel_psd, dt)
     for k in range(1, n_steps):
-        gust = rng.normal(0.0, accel_noise_std, size=3)
-        x = propagate_burn_step(x, dt, mu=mu) + m.Gamma @ gust
+        x = propagate_burn_step(x, dt, mu=mu) + noise.draw(rng)
         truth[k] = x
     return OrbitRun(
         t=dt * np.arange(n_steps),

@@ -4,8 +4,8 @@ One LEO satellite from the formation sim (``tag.filtering.sims.formation``) make
 between two fixes. Two copies of the same EKF filter the same fixes: one is told about the burn
 (``filter(zs, us=run.controls[sat])``: propagate to the burn, add the Δv, propagate the rest), the other isn't. The
 known-manoeuvre filter stays consistent through the burn. The unmodelled one keeps flying the old orbit: its in-track
-error leaves the 3σ envelope, NEES jumps by two orders of magnitude and NIS rises, and with only 1 mm/s² of process
-noise it takes minutes of fixes to pull the velocity back.
+error leaves the 3σ envelope, NEES jumps by two orders of magnitude and NIS rises, and with only q = 1e-11 km²/s³ of process
+noise (≈ 1 mm/s² over 10 s) it takes minutes of fixes to pull the velocity back.
 
 Errors are shown in the satellite's own RIC frame (radial, in-track, cross-track, from the true state).
 
@@ -31,7 +31,7 @@ from tag.propagation import Manoeuvre, Satellite, covariance_to_ric, keplerian_t
 EPOCH = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)  # calendar epoch of the first fix
 DT = 10.0  # s, one fix every 10 s
 T_MAX = 2400.0  # s, 40 min
-ACCEL_STD = 1e-6  # km/s^2 (1 mm/s^2), unmodelled accelerations
+ACCEL_PSD = 1e-11  # km^2/s^3, white-noise unmodelled accelerations (≈ 1 mm/s^2 held over 10 s)
 POS_STD = 0.01  # km (10 m) per axis
 VEL_STD = 0.01  # km/s (10 m/s), initial velocity uncertainty
 # LEO: [a, e, i, raan, argp, M] (km, rad); period ≈ 94.6 min.
@@ -52,7 +52,7 @@ def main() -> None:
     rng = np.random.default_rng(args.seed)
     x0_true = LEO.copy()
     x0_true[3:] += VEL_STD * rng.standard_normal(3)  # the filter knows the velocity only roughly
-    run = simulate(EPOCH, {SAT: x0_true}, DT, T_MAX, ACCEL_STD, POS_STD, rng, manoeuvres={SAT: [MANOEUVRE]})
+    run = simulate(EPOCH, {SAT: x0_true}, DT, T_MAX, ACCEL_PSD, POS_STD, rng, manoeuvres={SAT: [MANOEUVRE]})
 
     zs, controls = run.measurements[SAT][1:], run.controls[SAT]
     results: dict[str, FilterResult] = {
