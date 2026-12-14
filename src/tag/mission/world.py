@@ -24,7 +24,7 @@ from tag.mission.boundary import InitialKnowledge, Measurement
 from tag.mission.clock import Clock
 from tag.mission.schedule import check_commands
 from tag.mission.sensors import TrueSensor
-from tag.propagation import EARTH_MU, Manoeuvre, Satellite, WhiteNoiseAcceleration, propagate_burn_step
+from tag.propagation import EARTH_MU, Manoeuvre, Satellite, WhiteNoiseAcceleration, propagate_burn_step, propagate_many
 
 __all__ = ["World"]
 
@@ -112,23 +112,36 @@ class World:
         check_commands(self.clock, self.k, commands, f"commanded for {satellite.name}")
         self._commands[self._index[satellite]] = {self.clock.tick_of(m.t)[0]: m for m in commands}
 
-    def advance(self) -> tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...]:
-        """Step every satellite's truth from tick k to k + 1: two-body over the base tick through any commanded
-        manoeuvre in (t_k, t_{k+1}] at its exact offset, plus its noise kick. Returns ``(satellite, commanded,
-        executed)`` for each manoeuvre carried out (executed = commanded: no execution error yet)."""
+    def next_event_tick(self) -> int | None:
+        """The first tick after the current one at which a sensor samples or a commanded manoeuvre's step ends
+        (None if neither ever happens)."""
+        k = self.k
+        ticks = [(k // every + 1) * every for every in self._sensor_ticks]
+        ticks += [min(commands) for commands in self._commands if commands]
+        return min(ticks, default=None)
+
+    def advance(self, ticks: int = 1) -> tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...]:
+        """Step every satellite's truth ``ticks`` base ticks, from tick k to k + ``ticks``, one tick at a time:
+        two-body over the base tick through any commanded manoeuvre in (t_j, t_{j+1}] at its exact offset, plus
+        that tick's noise kick. The kicks of all ``ticks`` ticks are drawn at once (equal to drawing them tick by
+        tick, so the result doesn't depend on how the ticks are grouped) and every satellite without a burn is
+        propagated in one batched call. Returns ``(satellite, commanded, executed)`` for each manoeuvre carried out,
+        in time order (executed = commanded: no execution error yet)."""
+        kicks = np.stack([self._noise.draw(rng, ticks) for rng in self._truth_rngs], axis=1)  # (ticks, S, 6)
         dt = self.clock.base_tick
-        k = self.k + 1
+        dts = np.array([dt])
         done = []
-        for i, rng in enumerate(self._truth_rngs):
-            command = self._commands[i].pop(k, None)
-            if command is None:
-                x = propagate_burn_step(self._states[i], dt, mu=self.mu)
-            else:
-                tau = self.clock.tick_of(command.t)[1]
-                x = propagate_burn_step(self._states[i], dt, command.dv, tau, mu=self.mu)
-                done.append((self.satellites[i], command, command))
-            self._states[i] = x + self._noise.draw(rng)
-        self.k = k
+        for kick in kicks:
+            k = self.k + 1
+            x = propagate_many(self._states, dts, self.mu)[:, 0]
+            for i, commands in enumerate(self._commands):
+                command = commands.pop(k, None)
+                if command is not None:
+                    tau = self.clock.tick_of(command.t)[1]
+                    x[i] = propagate_burn_step(self._states[i], dt, command.dv, tau, mu=self.mu)
+                    done.append((self.satellites[i], command, command))
+            self._states = x + kick
+            self.k = k
         return tuple(done)
 
     def measure(self) -> tuple[Measurement, ...]:

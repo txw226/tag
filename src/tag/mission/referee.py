@@ -1,7 +1,8 @@
 """The referee: scores and ends episodes from truth, outside every flight software (ADR 0005).
 
-The mission calls :meth:`Referee.score` in phase 4 of every tick, after the commit, with a :class:`RefereeInput`:
-the truth snapshot and what this tick added to the log (the manoeuvres carried out, the flight software reports). It
+The mission calls :meth:`Referee.score` in phase 4 of every tick it lands on (idle ticks it skips are not
+scored, see ``k_from``), after the commit, with a :class:`RefereeInput`:
+the truth snapshot and what this step added to the log (the manoeuvres carried out, the flight software reports). It
 returns a :class:`Score` per satellite: reward, termination and truncation. The mission fills in what the referee
 leaves out (reward 0, not terminated, not truncated) and reports reaching ``t_max`` as a truncation of every
 satellite. Nothing a referee sees ever reaches a flight software; a policy gets only its reward.
@@ -26,12 +27,15 @@ _EMPTY: Mapping = MappingProxyType({})
 
 @dataclass(frozen=True, eq=False)
 class RefereeInput:
-    """What the referee sees after tick ``k`` (time ``t``): the ``satellites`` in world order, their ``truth`` (S, 6)
-    ECI at t_k (read-only), the manoeuvres carried out in this tick as ``(satellite, commanded, executed)``, and the
+    """What the referee sees after tick ``k`` (time ``t``), the step from tick ``k_from`` (the previous score's; more
+    than one tick back when the mission skipped idle ticks, so a referee scoring a rate weights it by the ticks
+    covered, (k_from, k]): the ``satellites`` in world order, their ``truth`` (S, 6)
+    ECI at t_k (read-only), the manoeuvres carried out in (k_from, k] as ``(satellite, commanded, executed)``, and the
     reports of the flight software that woke at k (by satellite)."""
 
     k: int
     t: float
+    k_from: int
     satellites: tuple[Satellite, ...]
     truth: F64
     executed: tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...]

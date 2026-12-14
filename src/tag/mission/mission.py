@@ -11,6 +11,11 @@ One tick, k -> k + 1, in fixed phases:
 
 Read-then-write: every flight software reads the same snapshot and nothing it returns is applied before phase 4,
 so results don't depend on the order they run in. :meth:`Mission.run` is repeated :meth:`Mission.step`.
+
+Idle-tick skipping: a tick where nothing happens (no sample, wake, burn or log row) runs phase 1 only, so by
+default :meth:`Mission.step` jumps straight to the next tick where something does, found by integer arithmetic on
+the periods, and the world steps the truth through the skipped ticks with every tick's own noise kick, drawn
+together. The results equal visiting every tick (``skip_idle=False``) bit for bit.
 """
 
 from __future__ import annotations
@@ -58,9 +63,13 @@ class Scenario:
 class Mission:
     """``scenario`` flown by ``flight_software`` (at most one per satellite; a satellite without one just coasts),
     with every random stream rooted in a child of ``rng``. The log grid is every ``log_period`` seconds (default:
-    the greatest common period of the flight software wakes, else the base tick). ``referee`` scores every tick
-    (:meth:`step` returns its :class:`~tag.mission.referee.Score`); ``recording`` is ``"full"``, ``"thin"`` (truth
-    and manoeuvres only) or ``"off"`` (an empty log), for training; neither changes the run.
+    the greatest common period of the flight software wakes, else the base tick). With ``skip_idle`` (the
+    default) each :meth:`step` jumps to the next tick where something happens; without, it advances one tick.
+    ``decision_period`` (s) marks the ticks where a decision is taken from outside between steps (the RL adapter's),
+    which are never skipped. ``referee`` scores every tick :meth:`step` reaches (it returns the
+    :class:`~tag.mission.referee.Score`; with ``skip_idle`` the idle ticks between are not scored); ``recording`` is
+    ``"full"``, ``"thin"`` (truth and manoeuvres only) or ``"off"`` (an empty log), for training; neither changes the
+    run.
 
     Construction resets the episode: the world draws each initial knowledge and hands it to its owner's flight
     software. Raises ``ValueError`` for a period that isn't a whole multiple of the base tick (naming it), two
@@ -74,6 +83,8 @@ class Mission:
         rng: np.random.Generator,
         *,
         log_period: float | None = None,
+        skip_idle: bool = True,
+        decision_period: float | None = None,
         referee: Referee | None = None,
         recording: Recording = "full",
     ) -> None:
@@ -100,6 +111,11 @@ class Mission:
             log_ticks = clock.ticks(log_period, "log_period")
         self.recorder = Recorder(clock, world.satellites, log_ticks, recording)
         self.referee = referee
+        self._skip_idle = skip_idle
+        # Every loop period in ticks; the next event is the first multiple of one, or the world's next sample/burn.
+        self._event_ticks = [*self._wake_ticks, log_ticks]
+        if decision_period is not None:
+            self._event_ticks.append(clock.ticks(decision_period, "decision_period"))
         self._buffers: dict[Satellite, list[Measurement]] = {sat: [] for sat in owners}
 
         knowledge: dict[Satellite, dict] = {sat: {} for sat in owners}
@@ -118,15 +134,27 @@ class Mission:
         """Whether the last tick has been reached."""
         return self.world.k >= self.clock.n_ticks
 
+    def _next_event_tick(self) -> int:
+        """The first tick after the current one where something happens (at the latest the last tick)."""
+        k = self.world.k
+        ticks = [(k // every + 1) * every for every in self._event_ticks]
+        world_tick = self.world.next_event_tick()
+        if world_tick is not None:
+            ticks.append(world_tick)
+        return min(self.clock.n_ticks, *ticks)
+
     def step(self) -> Score | None:
-        """Advance one tick, k -> k + 1; the referee's score of it, with every satellite (reward 0 and not ended
-        unless the referee says so, every one truncated on the last tick), or None without a referee. Raises
-        ``RuntimeError`` past the last tick."""
+        """Advance to the next tick where something happens, through the idle ticks before it (one tick, k -> k + 1,
+        without ``skip_idle``); the referee's score there, with every satellite (reward 0 and not ended unless the
+        referee says so, every one truncated on the last tick), or None without a referee. Raises ``RuntimeError``
+        past the last tick."""
         if self.done:
             raise RuntimeError(f"the mission ended at t = {self.clock.time(self.clock.n_ticks)} s")
         world = self.world
-        # 1. execute
-        carried_out = world.advance()
+        # 1. execute (through the idle ticks)
+        k_from = world.k
+        ticks = self._next_event_tick() - world.k if self._skip_idle else 1
+        carried_out = world.advance(ticks)
         for satellite, commanded, executed in carried_out:
             self.recorder.record_manoeuvre(satellite, commanded, executed)
         k, t = world.k, self.clock.time(world.k)
@@ -144,7 +172,7 @@ class Mission:
         # 4. commit, score and record
         for fsw, output in outputs:
             world.set_commands(fsw.satellite, output.commands)
-        score = None if self.referee is None else self._score(k, t, carried_out, outputs)
+        score = None if self.referee is None else self._score(k_from, k, t, carried_out, outputs)
         self.recorder.record_truth(k, world.states)
         for fsw, output in outputs:
             self.recorder.record_output(fsw.satellite, output)
@@ -152,6 +180,7 @@ class Mission:
 
     def _score(
         self,
+        k_from: int,
         k: int,
         t: float,
         carried_out: tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...],
@@ -162,6 +191,7 @@ class Mission:
         inputs = RefereeInput(
             k=k,
             t=t,
+            k_from=k_from,
             satellites=satellites,
             truth=read_only(self.world.states),  # a snapshot: the world's view moves on
             executed=carried_out,

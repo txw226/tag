@@ -107,7 +107,7 @@ def test_rewards_are_the_referees_summed_over_the_ticks_of_a_step():
             pass
 
         def score(self, inputs: RefereeInput) -> Score:
-            return Score(rewards={CHIEF: 0.5})
+            return Score(rewards={CHIEF: 0.5 * (inputs.k - inputs.k_from)})  # 0.5 per tick, skipped ones too
 
     env = MissionEnv(_scenario(), [_policy(CHIEF)], referee=Constant(), seed=3)
     env.reset()

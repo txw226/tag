@@ -70,7 +70,9 @@ class RangeReferee:
 
 def test_the_referee_scores_every_tick_from_truth_and_t_max_is_a_truncation():
     referee = RangeReferee()
-    mission = Mission(_scenario(), [_flight_software(CHIEF)], np.random.default_rng(1), referee=referee)
+    mission = Mission(
+        _scenario(), [_flight_software(CHIEF)], np.random.default_rng(1), referee=referee, skip_idle=False
+    )
     np.testing.assert_array_equal(referee.reset_truth, mission.world.states)
     scores = []
     while not mission.done:
@@ -89,6 +91,24 @@ def test_the_referee_scores_every_tick_from_truth_and_t_max_is_a_truncation():
     log = mission.recorder.log()
     np.testing.assert_array_equal(referee.inputs[-1].truth[0], log.truth[CHIEF].eci_states[-1])
     assert not referee.inputs[-1].truth.flags.writeable
+
+
+def test_with_idle_tick_skipping_the_referee_scores_the_ticks_the_mission_lands_on():
+    referee = RangeReferee()
+    mission = Mission(_scenario(), [_flight_software(CHIEF)], np.random.default_rng(1), referee=referee)
+    scores = []
+    while not mission.done:
+        scores.append(mission.step())
+    assert [i.k for i in referee.inputs] == list(range(5, 61, 5))  # GNSS every 5 s, wakes every 10 s
+    assert [i.k_from for i in referee.inputs] == list(range(0, 56, 5))  # each score covers (k_from, k]
+    assert [s.truncations[CHIEF] for s in scores] == [False] * 11 + [True]
+
+
+def test_a_decision_period_is_never_skipped():
+    referee = RangeReferee()
+    mission = Mission(_scenario(), [], np.random.default_rng(1), referee=referee, decision_period=7.0, log_period=30.0)
+    mission.run()
+    assert [i.k for i in referee.inputs] == [5, 7, 10, 14, 15, 20, 21, 25, 28, 30, 35, 40, 42, 45, 49, 50, 55, 56, 60]
 
 
 def test_the_referee_sees_this_ticks_executed_manoeuvres_and_flight_software_reports():

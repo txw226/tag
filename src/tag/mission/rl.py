@@ -186,6 +186,7 @@ class MissionEnv(ParallelEnv):
                     f"period {fsw.wake_period} s"
                 )
         self._decision_ticks = decision
+        self._decision_period = policies[0].decision_period
         self._policies = {fsw.satellite.name: fsw for fsw in policies}
         self.possible_agents = list(self._policies)
         self.agents: list[str] = []
@@ -211,6 +212,7 @@ class MissionEnv(ParallelEnv):
             self.flight_software,
             self._rng,
             log_period=self.log_period,
+            decision_period=self._decision_period,
             referee=self.referee,
             recording=self.recording,
         )
