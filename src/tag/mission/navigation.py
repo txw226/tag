@@ -1,4 +1,5 @@
-"""Onboard navigation: a flight software's filter on its targets, fed the timestamped measurements of its wakes.
+"""Onboard navigation: a flight software's filter on its targets, fed the measurements of its wakes (each with its time
+of validity).
 
 An :class:`OrbitTracker` runs one orbit EKF (:mod:`tag.filtering.models`) on its targets with the flight software's
 own assumed sensor models, looked up by sensor name. With several targets (e.g. a deputy and the chief it measures)
