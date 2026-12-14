@@ -2,8 +2,8 @@
 
 A chief flies a slightly eccentric, inclined LEO; a deputy starts a few tens of km away. Both fly in the mission
 simulation (``tag.mission``). The chief just coasts. The deputy's flight software runs an orbit EKF on itself from
-GNSS fixes and one on the chief from the initial knowledge the world handed it, predicted forward with no
-measurements of the chief (relative sensors are #55). After a short coast it plans, from those two estimates at its
+GNSS fixes, jointly with the chief from the initial knowledge the world handed it, predicted forward with no
+measurements of the chief (examples/closed_loop_rendezvous.py measures it with a relative sensor). After a short coast it plans, from those two estimates at its
 departure time, a way to reach the RIC point 0.5 km radial, 2 km behind, 0.1 km cross-track about the chief a fixed
 time of flight later, queues the plan in its command schedule and flies it:
 

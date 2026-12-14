@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tag.filtering.models import make_orbit_model
-from tag.mission import Mission, MissionLog, Planner, PlanningFlightSoftware, Scenario
+from tag.mission import GnssSensor, Mission, MissionLog, Planner, PlanningFlightSoftware, RangeBearingSensor, Scenario
 from tag.propagation import (
     Satellite,
     eci_to_ric,
@@ -109,3 +109,48 @@ def test_planning_needs_a_wake_and_a_later_departure() -> None:
         _fly(lambda deputy, chief: plan_intercept(deputy, chief, TOF, TARGET), plan_at=65.0)
     with pytest.raises(ValueError, match="depart_at of deputy = 60.0 s is not after plan_at = 60.0 s"):
         _fly(lambda deputy, chief: plan_intercept(deputy, chief, TOF, TARGET), depart_at=PLAN_AT)
+
+
+def _closed_loop_miss(seed: int, *, relative: bool) -> float:
+    """A rendezvous planned from the deputy's estimates after 5 min of GNSS fixes (and, if ``relative``, range and
+    bearing to the chief) with 100 m knowledge of the chief, flown to arrival under small truth noise; the true
+    arrival miss (km) about the chief."""
+    gnss = GnssSensor("gnss", DEPUTY_SAT, period=10.0, std=0.01)
+    lidar = RangeBearingSensor("lidar", DEPUTY_SAT, CHIEF_SAT, period=10.0, range_std=0.005, bearing_std=1e-4)
+    sensors = (gnss, lidar) if relative else (gnss,)
+    plan_at, depart_at = 300.0, 310.0
+    scenario = Scenario(
+        epoch=EPOCH,
+        base_tick=10.0,
+        t_max=depart_at + TOF,
+        initial_states={CHIEF_SAT: CHIEF, DEPUTY_SAT: DEPUTY},
+        accel_psd=1e-15,
+        sensors=sensors,
+        initial_knowledge={
+            (DEPUTY_SAT, DEPUTY_SAT): np.diag([0.01**2] * 3 + [1e-5**2] * 3),
+            (DEPUTY_SAT, CHIEF_SAT): np.diag([0.1**2] * 3 + [1e-4**2] * 3),
+        },
+    )
+    fsw = PlanningFlightSoftware(
+        DEPUTY_SAT,
+        10.0,
+        make_orbit_model(10.0, 1e-15, 0.01),
+        {s.name: s.assumed_model() for s in sensors},
+        target=CHIEF_SAT,
+        planner=lambda deputy, chief: plan_rendezvous(deputy, chief, TOF, TARGET_STATE),
+        plan_at=plan_at,
+        depart_at=depart_at,
+    )
+    log = Mission(scenario, [fsw], np.random.default_rng(seed)).run()
+    assert len(log.executed[DEPUTY_SAT]) == 2  # departure and arrival
+    assert log.filters[(DEPUTY_SAT, CHIEF_SAT)].t.size == (round(log.t[-1] / 10.0) if relative else 0)
+    return float(np.linalg.norm(_arrival_ric(log)[:3] - TARGET_STATE[:3]))
+
+
+def test_closed_loop_rendezvous_on_relative_navigation_misses_far_less():
+    # Planned from 100 m knowledge of the chief, the rendezvous misses by about that; measuring the chief closes the
+    # loop on relative navigation, and the miss drops to metres.
+    blind = np.array([_closed_loop_miss(seed, relative=False) for seed in range(5)])
+    measured = np.array([_closed_loop_miss(seed, relative=True) for seed in range(5)])
+    assert np.median(blind) > 0.05
+    assert np.median(measured) < 0.2 * np.median(blind)

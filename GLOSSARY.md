@@ -196,6 +196,14 @@ _Avoid_: Time step on its own (ambiguous with a filter's predict interval), fram
 Everything that runs every so many base ticks: a sensor sampling at its period, or a flight software waking at its wake period. Periods are given in seconds and held as whole tick counts; samples on one tick are taken, and filtered, in the declared sensor order.
 _Avoid_: Frequency (periods are what's set), task rate
 
+**Relative sensor**:
+A sensor on an observer measuring a target (e.g. range and bearing), so what it measures depends on both their states. Its measurement goes to the observer's flight software.
+_Avoid_: Inter-satellite measurement (suggests a link between the two)
+
+**Joint filter**:
+One filter on a flight software's own state and those of the satellites it tracks, stacked, so a relative sensor's information is shared between observer and target through their cross-covariance.
+_Avoid_: Relative filter (it estimates absolute states), separate filters (one per target, which ignore the observer's own uncertainty)
+
 **Initial knowledge**:
 A flight software's starting estimate and covariance of one satellite, drawn by the world from the truth at reset and handed over across the boundary.
 _Avoid_: Prior (the filter's predicted state at any step), initial guess
