@@ -38,6 +38,7 @@ from tag.propagation._propagation import (
 )
 from tag.propagation.burn_step import propagate_burn_step, propagate_burn_step_with_stm
 from tag.propagation.ephemeris import Ephemeris, Satellite
+from tag.propagation.execution_error import ExecutionErrorModel
 from tag.propagation.geometry import inter_satellite_range, sun_angle
 from tag.propagation.manoeuvre import Manoeuvre, ManoeuvreFrame, check_manoeuvre_times
 from tag.propagation.planning import ManoeuvrePlan, plan_closing_speed_intercept, plan_intercept, plan_rendezvous
@@ -76,6 +77,7 @@ __all__ = [
     "KEP_RAAN",
     "AnomalyKind",
     "Ephemeris",
+    "ExecutionErrorModel",
     "HyperbolicOrbitError",
     "LambertBranch",
     "LambertError",

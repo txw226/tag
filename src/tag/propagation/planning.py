@@ -137,7 +137,7 @@ def plan_intercept(
 
     Raises ``ValueError`` for a state not finite with shape (6,), a target not finite with shape (3,) or tof not
     finite and > 0; ``HyperbolicOrbitError`` if the Lambert arc (or the chief) isn't elliptic, because `Ephemeris`
-    and the formation sim can't propagate it; ``LambertError`` from the solver.
+    and the mission's world can't propagate it; ``LambertError`` from the solver.
     """
     deputy_state, chief_state = _states(deputy, chief)
     target = _vector(target_position_ric, (3,), "target RIC position")

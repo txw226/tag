@@ -5,8 +5,7 @@ import pytest
 
 from tag.filtering.kalman import ExtendedKalmanFilter, LinearKalmanFilter
 from tag.filtering.models import make_orbit_filter, make_orbit_model
-from tag.filtering.sims.orbit import simulate
-from tag.propagation import keplerian_to_cartesian
+from tag.propagation import TwoBodyOrbit, keplerian_to_cartesian
 
 DT = 10.0  # s
 ACCEL_PSD = 1e-11  # km^2/s^3
@@ -29,12 +28,14 @@ def _constant_velocity_filter(Q, dt=None):
 
 
 def test_stepwise_predict_with_explicit_dt_equals_the_fixed_dt_batch_filter_bit_for_bit():
-    run = simulate(LEO, DT, ACCEL_PSD, POS_STD, np.random.default_rng(3), t_max=600.0)
-    zs = run.measurements[1:].copy()
+    model = make_orbit_model(DT, ACCEL_PSD, POS_STD)
+    truth = TwoBodyOrbit(LEO).propagate_many(DT * np.arange(61))
+    fixes = model.gnss.measure_series(truth, np.random.default_rng(3))
+    zs = fixes[1:].copy()
     zs[5:8] = np.nan
-    batch = make_orbit_filter(run.model, run.measurements[0], LEO[3:], 0.01).filter(zs)
+    batch = make_orbit_filter(model, fixes[0], LEO[3:], 0.01).filter(zs)
 
-    ekf = make_orbit_filter(run.model, run.measurements[0], LEO[3:], 0.01)
+    ekf = make_orbit_filter(model, fixes[0], LEO[3:], 0.01)
     for k, z in enumerate(zs):
         ekf.predict(dt=DT)
         np.testing.assert_array_equal(ekf.x, batch.x_prior[k])
