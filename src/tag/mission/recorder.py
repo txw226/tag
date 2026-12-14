@@ -19,6 +19,7 @@ from tag.filtering.kalman import UpdateOutcome
 from tag.mission._frozen import F64, read_only
 from tag.mission.boundary import FlightSoftwareOutput, UpdateRecord
 from tag.mission.clock import Clock
+from tag.mission.world import CarriedOutManoeuvre
 from tag.propagation import Ephemeris, Manoeuvre, Satellite
 
 __all__ = ["FilterLog", "MissionLog", "Recorder", "Recording"]
@@ -114,11 +115,11 @@ class Recorder:
             self._truth[:, row] = states
             self._rows = max(self._rows, row + 1)
 
-    def record_manoeuvre(self, satellite: Satellite, commanded: Manoeuvre, executed: Manoeuvre) -> None:
-        """A manoeuvre the world carried out for ``satellite``: as commanded and as executed."""
+    def record_manoeuvre(self, manoeuvre: CarriedOutManoeuvre) -> None:
+        """A manoeuvre the world carried out, as commanded and as executed."""
         if not self._truth_on:
             return
-        self._manoeuvres[satellite].append((commanded, executed))
+        self._manoeuvres[manoeuvre.satellite].append((manoeuvre.commanded, manoeuvre.executed))
 
     def record_output(self, owner: Satellite, output: FlightSoftwareOutput) -> None:
         """``owner``'s report from one wake. An estimate whose time of validity is off the log grid (a log period

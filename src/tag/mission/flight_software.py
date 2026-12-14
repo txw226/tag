@@ -94,6 +94,13 @@ class OpenLoopFlightSoftware:
     def guidance(self, inputs: FlightSoftwareInput, estimate: Estimate | None) -> None:
         """Decide at a wake, after navigation: queue, cancel or replan on :attr:`schedule`. Does nothing here."""
 
+    def _recommand(self) -> tuple[Manoeuvre, ...]:
+        """Emit the pending manoeuvres again between wakes, after a decision changed :attr:`schedule` (the
+        commands the tracker is told about at the next wake), RIC ones pointed with the tracker's current estimate of
+        the satellite, which must be valid at the schedule's now (a wake, or tick 0)."""
+        self._commanded = self.schedule.commands(self.tracker.state_of(self._satellite))
+        return self._commanded
+
     def step(self, inputs: FlightSoftwareInput) -> FlightSoftwareOutput:
         known = {self._satellite: self._commanded} if self.manoeuvres_known else {}
         estimates, updates = self.tracker.process(inputs.measurements, inputs.k, known)

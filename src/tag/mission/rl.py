@@ -35,7 +35,7 @@ except ImportError as error:  # pragma: no cover - exercised in a subprocess
 
 from tag.filtering.kalman.extended import MeasurementModel
 from tag.filtering.models import OrbitModel
-from tag.mission._frozen import F64, read_only
+from tag.mission._frozen import F64
 from tag.mission.boundary import FlightSoftware
 from tag.mission.clock import Clock
 from tag.mission.flight_software import OpenLoopFlightSoftware
@@ -112,24 +112,19 @@ class DeltaVFlightSoftware(OpenLoopFlightSoftware):
         return self._action_space
 
     def observe(self) -> F64:
-        ekf = self.tracker.filter
-        assert ekf is not None, "reset before observing"
-        return read_only(ekf.x)
+        state = self.tracker.state_of(self.satellite)
+        assert state is not None, "reset before observing"
+        return state
 
     def act(self, k: int, action: Any) -> tuple[Manoeuvre, ...]:
         dv = np.asarray(action, dtype=float)
         if dv.shape != (3,) or not np.all(np.isfinite(dv)):
             raise ValueError(f"{self.satellite.name}'s action must be a finite RIC Δv (3,) in km/s, got {action!r}")
         dv = np.clip(dv, -self.max_dv, self.max_dv)
-        ekf = self.tracker.filter
-        assert ekf is not None, "reset before acting"
-        schedule = self.schedule
-        schedule.advance(k)
+        self.schedule.advance(k)
         if np.any(dv != 0.0):
-            schedule.queue(Manoeuvre(schedule.clock.time(k + 1), dv, frame="ric"))
-        # The decision tick is a wake (or tick 0), so the filter's estimate is valid at k.
-        self._commanded = schedule.commands(ekf.x)
-        return self._commanded
+            self.schedule.queue(Manoeuvre(self.schedule.clock.time(k + 1), dv, frame="ric"))
+        return self._recommand()  # the decision tick is a wake (or tick 0), so the estimate is valid at k
 
 
 class _NoReferee:

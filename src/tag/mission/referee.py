@@ -21,7 +21,8 @@ from typing import Protocol
 from tag.mission._frozen import F64
 from tag.mission.boundary import FlightSoftwareOutput
 from tag.mission.clock import Clock
-from tag.propagation import Manoeuvre, Satellite
+from tag.mission.world import CarriedOutManoeuvre
+from tag.propagation import Satellite
 
 __all__ = ["Referee", "RefereeInput", "Score"]
 
@@ -33,7 +34,7 @@ class RefereeInput:
     """What the referee sees at scoring tick ``k`` (time ``t``), covering (k_from, k] since the previous score at
     ``k_from`` (more than one tick back with a coarse scoring period, so a referee scoring a rate weights it by the
     ticks covered): the ``satellites`` in world order, their ``truth`` (S, 6) ECI at t_k (read-only), the
-    manoeuvres carried out in (k_from, k] as ``(satellite, commanded, executed)`` in time order, and the reports of
+    manoeuvres carried out in (k_from, k] (:class:`~tag.mission.world.CarriedOutManoeuvre`) in time order, and the reports of
     every flight software wake in (k_from, k] (by satellite, in time order)."""
 
     k: int
@@ -41,7 +42,7 @@ class RefereeInput:
     k_from: int
     satellites: tuple[Satellite, ...]
     truth: F64
-    executed: tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...]
+    executed: tuple[CarriedOutManoeuvre, ...]
     outputs: Mapping[Satellite, tuple[FlightSoftwareOutput, ...]]
 
 

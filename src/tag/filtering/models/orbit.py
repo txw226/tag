@@ -265,22 +265,29 @@ class _JointOrbitModel:
 
     def f(self, x: NDArray, u: ArrayLike | None = None, dt: float | None = None) -> NDArray:
         rows = self._controls(u)
-        return np.concatenate([m.f(x[6 * i : 6 * i + 6], rows[i], dt) for i, m in enumerate(self.models)])
+        return np.concatenate([m.f(x[orbit_block(i)], rows[i], dt) for i, m in enumerate(self.models)])
 
     def F_jac(self, x: NDArray, u: ArrayLike | None = None, dt: float | None = None) -> NDArray:
         rows = self._controls(u)
-        return _block_diag(*(m.F_jac(x[6 * i : 6 * i + 6], rows[i], dt) for i, m in enumerate(self.models)))
+        return block_diag(*(m.F_jac(x[orbit_block(i)], rows[i], dt) for i, m in enumerate(self.models)))
 
     def process_noise(self, x: ArrayLike, u: ArrayLike | None = None, dt: float | None = None) -> NDArray:
         x = np.asarray(x, dtype=float)
         rows = self._controls(u)
-        return _block_diag(*(m.process_noise(x[6 * i : 6 * i + 6], rows[i], dt) for i, m in enumerate(self.models)))
+        return block_diag(*(m.process_noise(x[orbit_block(i)], rows[i], dt) for i, m in enumerate(self.models)))
 
     def accept_posterior(self, x: NDArray, P: NDArray) -> bool:
-        return all(m.accept_posterior(x[6 * i : 6 * i + 6], P) for i, m in enumerate(self.models))
+        return all(
+            m.accept_posterior(x[orbit_block(i)], P[orbit_block(i), orbit_block(i)]) for i, m in enumerate(self.models)
+        )
 
 
-def _block_diag(*blocks: NDArray) -> NDArray:
+def orbit_block(i: int) -> slice:
+    """The slice of orbit ``i``'s state (6,) in a joint state of stacked orbits; ``P[b, b]`` is its covariance."""
+    return slice(6 * i, 6 * i + 6)
+
+
+def block_diag(*blocks: NDArray) -> NDArray:
     """The block-diagonal matrix of square ``blocks``."""
     n = sum(b.shape[0] for b in blocks)
     out = np.zeros((n, n))

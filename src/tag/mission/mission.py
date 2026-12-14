@@ -35,7 +35,7 @@ from tag.mission.clock import Clock
 from tag.mission.recorder import MissionLog, Recorder, Recording
 from tag.mission.referee import Referee, RefereeInput, Score
 from tag.mission.sensors import TrueSensor
-from tag.mission.world import World
+from tag.mission.world import CarriedOutManoeuvre, World
 from tag.propagation import EARTH_MU, ExecutionErrorModel, Manoeuvre, Satellite
 
 __all__ = ["Mission", "Scenario"]
@@ -132,7 +132,7 @@ class Mission:
             self._event_ticks.append(self._scoring_ticks)
         # What the loop added since the referee last scored (at tick self._k_scored).
         self._k_scored = 0
-        self._executed: list[tuple[Satellite, Manoeuvre, Manoeuvre]] = []
+        self._executed: list[CarriedOutManoeuvre] = []
         self._outputs: dict[Satellite, list[FlightSoftwareOutput]] = {}
         self._buffers: dict[Satellite, list[Measurement]] = {sat: [] for sat in owners}
 
@@ -155,7 +155,7 @@ class Mission:
     def _next_event_tick(self) -> int:
         """The first tick after the current one where something happens (at the latest the last tick)."""
         k = self.world.k
-        ticks = [(k // every + 1) * every for every in self._event_ticks]
+        ticks = [self.clock.next_multiple(k, every) for every in self._event_ticks]
         world_tick = self.world.next_event_tick()
         if world_tick is not None:
             ticks.append(world_tick)
@@ -173,8 +173,8 @@ class Mission:
         # 1. execute (through the idle ticks)
         ticks = self._next_event_tick() - world.k if self._skip_idle else 1
         carried_out = world.advance(ticks)
-        for satellite, commanded, executed in carried_out:
-            self.recorder.record_manoeuvre(satellite, commanded, executed)
+        for manoeuvre in carried_out:
+            self.recorder.record_manoeuvre(manoeuvre)
         k, t = world.k, self.clock.time(world.k)
         # 2. measure
         for measurement in world.measure():
@@ -200,7 +200,7 @@ class Mission:
         self,
         k: int,
         t: float,
-        carried_out: tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...],
+        carried_out: tuple[CarriedOutManoeuvre, ...],
         outputs: list[tuple[FlightSoftware, FlightSoftwareOutput]],
     ) -> Score:
         """The referee's score at a scoring tick (or the last), else an empty one; what this step added is kept for
