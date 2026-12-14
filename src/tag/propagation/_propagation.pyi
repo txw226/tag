@@ -183,6 +183,19 @@ def propagate_many(
     ValueError, naming the bad row or time), and the GIL is released while propagating.
     """
 
+def propagate_kicked(
+    rvs: numpy.typing.ArrayLike, dt: float, kicks: numpy.typing.ArrayLike, mu: float = EARTH_MU
+) -> numpy.typing.NDArray[numpy.float64]:
+    """
+    Step many states over K equal intervals with an additive kick after each: shape (M, 6) for rvs (M, 6)
+    and kicks (K, M, 6).
+
+    Each tick k every state becomes ``TwoBodyOrbit(rv, mu).propagate(dt) + kicks[k, m]``, bit for bit
+    ``propagate_many(rvs, [dt], mu)[:, 0] + kicks[k]`` repeated K times (a noisy truth stepped through
+    several ticks in one call). Raises ValueError for bad shapes, non-finite kicks or dt, or mu <= 0, and
+    HyperbolicOrbitError (naming the tick and row) if a state can't start an elliptic orbit.
+    """
+
 def _two_body_central_difference_stm(
     rv: numpy.typing.ArrayLike, dt: float, mu: float = EARTH_MU
 ) -> numpy.typing.NDArray[numpy.float64]:

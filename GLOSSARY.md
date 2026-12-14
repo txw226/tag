@@ -153,3 +153,65 @@ _Avoid_: Chief, deputy (those are relative-motion roles, not observation roles)
 **Sun angle**:
 The angle at the observer between the line of sight to the target and the direction to the Sun: 0° puts the Sun in the observer's face, 180° at its back.
 _Avoid_: Phase angle (measured at the target, roughly 180° minus the sun angle), solar exclusion angle
+
+### Mission simulation
+
+**World**:
+The single holder of every satellite's true state, which carries out manoeuvres and produces measurements but never decides anything.
+_Avoid_: Plant, environment (reserved for the reinforcement-learning interface), simulator
+
+**Flight software**:
+One satellite's decision-making, which sees only its own measurements and commands, never the world's truth. In reinforcement learning, an agent is a flight software whose guidance is a learned policy.
+_Avoid_: Agent (outside reinforcement learning), controller, onboard (as a noun in prose)
+
+**Commanded manoeuvre**:
+A manoeuvre as the flight software ordered it, pointed with its own estimate of the satellite's state.
+_Avoid_: Planned manoeuvre, nominal burn
+
+**Command schedule**:
+A flight software's time-ordered future manoeuvres, all after now and at most one per base tick. At every wake it emits all of them as commanded manoeuvres, replacing what the world holds, so cancelling and replanning are just a new list.
+_Avoid_: Command queue, burn plan (a manoeuvre plan is what gets queued)
+
+**Executed manoeuvre**:
+The manoeuvre the world actually applied for a commanded one, after execution errors.
+_Avoid_: Realized manoeuvre, actual burn
+
+**Execution error**:
+How far an executed manoeuvre's Δv scatters about the commanded one: a relative magnitude error and a pointing error (a small tilt, isotropic about the burn). The world draws it; a filter that knows the burn only as commanded adds its covariance to the process noise at the burn.
+_Avoid_: Thruster noise, burn error (ambiguous with a planning miss)
+
+**Referee**:
+The part of a mission simulation that scores and ends an episode from the world's truth, outside every flight software. A policy only ever sees its reward, never the truth it was computed from.
+_Avoid_: Judge, reward function (one thing the referee computes)
+
+**Time of validity**:
+The time an estimate or measurement describes, as opposed to when it was made or received.
+_Avoid_: Timestamp (ambiguous between the two), age
+
+**Base tick**:
+The mission's one time step, set explicitly: time is an integer count of base ticks, and every period (sensor, wake, log) is a whole multiple of it.
+_Avoid_: Time step on its own (ambiguous with a filter's predict interval), frame, sim step
+
+**Rate group**:
+Everything that runs every so many base ticks: a sensor sampling at its period, or a flight software waking at its wake period. Periods are given in seconds and held as whole tick counts; samples on one tick are taken, and filtered, in the declared sensor order.
+_Avoid_: Frequency (periods are what's set), task rate
+
+**Relative sensor**:
+A sensor on an observer measuring a target (e.g. range and bearing), so what it measures depends on both their states. Its measurement goes to the observer's flight software.
+_Avoid_: Inter-satellite measurement (suggests a link between the two)
+
+**Joint filter**:
+One filter on a flight software's own state and those of the satellites it tracks, stacked, so a relative sensor's information is shared between observer and target through their cross-covariance.
+_Avoid_: Relative filter (it estimates absolute states), separate filters (one per target, which ignore the observer's own uncertainty)
+
+**Initial knowledge**:
+A flight software's starting estimate and covariance of one satellite, drawn by the world from the truth at reset and handed over across the boundary.
+_Avoid_: Prior (the filter's predicted state at any step), initial guess
+
+**Log grid**:
+The times a mission log is kept at: every log period from t = 0. Truth is sampled there, and an estimate lands on the row of its time of validity (one off the grid is not logged).
+_Avoid_: Output grid, sample times
+
+**White-noise acceleration**:
+The truth's unmodelled forces: a continuous random acceleration with spectral density q per axis (km²/s³), so the velocity variance grows by q every second whatever the step. The truth draws its exact position/velocity kick per base tick and a filter's process noise over any interval follows from the same q.
+_Avoid_: Gusts (the projectile sims' piecewise-constant acceleration, which depends on the step), process noise (the filter's model of it)

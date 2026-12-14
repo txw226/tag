@@ -78,4 +78,9 @@ private:
 // Precondition: out.size() == 6 * orbits.size() * dts.size() and every dt finite.
 void propagate_grid(std::span<const TwoBodyOrbit> orbits, std::span<const double> dts, std::span<double> out) noexcept;
 
+// One kicked step of many states, in place: rvs[6 m .. 6 m + 5] <- TwoBodyOrbit(rv_m, mu).propagate(dt) +
+// kicks[6 m .. 6 m + 5] (an additive kick, e.g. a noisy truth's white-noise acceleration over the step).
+// Precondition: rvs.size() == kicks.size(), a multiple of 6, every state a valid TwoBodyOrbit start, dt finite.
+void propagate_kicked_step(std::span<double> rvs, double dt, std::span<const double> kicks, double mu) noexcept;
+
 } // namespace tag::propagation

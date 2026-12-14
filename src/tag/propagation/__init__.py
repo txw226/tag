@@ -32,10 +32,13 @@ from tag.propagation._propagation import (
     keplerian_to_cartesian,
     mean_to_osculating,
     osculating_to_mean,
+    propagate_kicked,
     propagate_many,
     solve_lambert,
 )
+from tag.propagation.burn_step import propagate_burn_step, propagate_burn_step_with_stm
 from tag.propagation.ephemeris import Ephemeris, Satellite
+from tag.propagation.execution_error import ExecutionErrorModel
 from tag.propagation.geometry import inter_satellite_range, sun_angle
 from tag.propagation.manoeuvre import Manoeuvre, ManoeuvreFrame, check_manoeuvre_times
 from tag.propagation.planning import ManoeuvrePlan, plan_closing_speed_intercept, plan_intercept, plan_rendezvous
@@ -49,6 +52,7 @@ from tag.propagation.ric import (
     vector_to_ric,
 )
 from tag.propagation.sun import sun_direction
+from tag.propagation.white_noise import WhiteNoiseAcceleration, white_noise_acceleration_covariance
 
 # The anomaly kinds the Keplerian converters accept.
 type AnomalyKind = Literal["mean", "true", "eccentric"]
@@ -73,6 +77,7 @@ __all__ = [
     "KEP_RAAN",
     "AnomalyKind",
     "Ephemeris",
+    "ExecutionErrorModel",
     "HyperbolicOrbitError",
     "LambertBranch",
     "LambertError",
@@ -81,6 +86,7 @@ __all__ = [
     "ManoeuvrePlan",
     "Satellite",
     "TwoBodyOrbit",
+    "WhiteNoiseAcceleration",
     "cartesian_to_equinoctial",
     "cartesian_to_keplerian",
     "check_manoeuvre_times",
@@ -95,6 +101,9 @@ __all__ = [
     "plan_closing_speed_intercept",
     "plan_intercept",
     "plan_rendezvous",
+    "propagate_burn_step",
+    "propagate_burn_step_with_stm",
+    "propagate_kicked",
     "propagate_many",
     "ric_basis",
     "ric_relative_position",
@@ -104,4 +113,5 @@ __all__ = [
     "sun_direction",
     "vector_from_ric",
     "vector_to_ric",
+    "white_noise_acceleration_covariance",
 ]

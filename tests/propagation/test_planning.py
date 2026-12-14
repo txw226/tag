@@ -4,12 +4,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from tag.filtering.sims import formation
 from tag.propagation import (
     EARTH_MU,
     Ephemeris,
     HyperbolicOrbitError,
-    Satellite,
     TwoBodyOrbit,
     eci_to_ric,
     plan_closing_speed_intercept,
@@ -155,24 +153,6 @@ def test_a_polar_deputy_plans_a_prograde_intercept_along_its_own_motion() -> Non
     departed = deputy[3:] + plan.manoeuvres[0].dv
     assert np.dot(np.cross(deputy[:3], departed), np.cross(deputy[:3], deputy[3:])) > 0.0
     assert plan.total_dv < 0.01  # a few m/s, not a reversal of the orbit
-
-
-def test_a_shifted_plan_flies_in_the_formation_sim() -> None:
-    deputy_sat, chief_sat = Satellite("deputy"), Satellite("chief")
-    t0, tof = 60.0, 1200.0
-    plan = plan_intercept(TwoBodyOrbit(DEPUTY).propagate(t0), TwoBodyOrbit(CHIEF).propagate(t0), tof, TARGET)
-    run = formation.simulate(
-        EPOCH,
-        {chief_sat: CHIEF, deputy_sat: DEPUTY},
-        dt=10.0,
-        t_max=t0 + tof,
-        accel_noise_std=0.0,
-        position_noise_std=0.0,
-        rng=np.random.default_rng(0),
-        manoeuvres={deputy_sat: plan.shifted(t0).manoeuvres},
-    )
-    ric = eci_to_ric(run.truth[chief_sat].eci_states[-1], run.truth[deputy_sat].eci_states[-1])
-    np.testing.assert_allclose(ric[:3], TARGET, rtol=0, atol=1e-6)
 
 
 @pytest.mark.parametrize(

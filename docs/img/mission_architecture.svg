@@ -1,0 +1,282 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1375" width="1000" height="1375" font-family="Helvetica,Arial,sans-serif" font-size="13">
+<defs>
+<marker id="ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f2937"/></marker>
+<marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/></marker>
+<marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#16a34a"/></marker>
+<marker id="orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker>
+<marker id="muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6b7280"/></marker>
+<marker id="purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker>
+<marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker>
+</defs>
+<rect width="1000" height="1375" fill="#ffffff"/>
+<text x="20" y="26" fill="#1f2937" font-size="15" font-weight="bold">1. Who holds what, and what crosses the world / flight software boundary</text>
+<rect x="40" y="44" width="920" height="66" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="1.5" fill-opacity="0.06"/>
+<text x="52" y="63" fill="#7c3aed" font-weight="bold">RL adapter: MissionEnv (rl.py, PettingZoo Parallel API; optional extra tag[rl])</text>
+<text x="52" y="80" fill="#374151" font-size="12">reset() builds a Mission(decision_period=...); step(actions): every agent&#x27;s act(k, action) is read, then each list is</text>
+<text x="52" y="95" fill="#374151" font-size="12">committed; then mission.step() until the next decision tick. Reward = the Scores of those steps summed per agent.</text>
+<rect x="15" y="140" width="970" height="590" rx="10" fill="#ffffff" stroke="#9ca3af" stroke-width="1.5" stroke-dasharray="6,4"/>
+<text x="38" y="158" fill="#6b7280" font-size="12" font-weight="bold">Mission (mission.py)</text>
+<rect x="40" y="172" width="330" height="300" rx="6" fill="#f3f4f6" stroke="#1f2937" stroke-width="1.5"/>
+<text x="52" y="192" fill="#1f2937" font-weight="bold">WORLD (world.py): the only holder of truth</text>
+<rect x="55" y="205" width="300" height="78" rx="6" fill="#ffffff" stroke="#1f2937" stroke-width="1.5"/>
+<text x="65" y="222" fill="#1f2937" font-size="12" font-weight="bold">truth: states (S, 6) ECI</text>
+<text x="65" y="238" fill="#374151" font-size="12">advance(ticks): two-body over each base tick plus</text>
+<text x="65" y="253" fill="#374151" font-size="12">that tick&#x27;s white-noise kick (propagate_kicked);</text>
+<text x="65" y="268" fill="#374151" font-size="12">a burn tick through propagate_burn_step</text>
+<rect x="55" y="293" width="300" height="64" rx="6" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+<text x="65" y="310" fill="#16a34a" font-size="12" font-weight="bold">true sensors (sensors.py)</text>
+<text x="65" y="326" fill="#374151" font-size="12">TrueSensor.measure(observer, target, rng):</text>
+<text x="65" y="341" fill="#374151" font-size="12">GnssSensor, RangeBearingSensor (relative)</text>
+<rect x="55" y="367" width="300" height="92" rx="6" fill="#ffffff" stroke="#d97706" stroke-width="1.5"/>
+<text x="65" y="384" fill="#d97706" font-size="12" font-weight="bold">pending commands, per satellite</text>
+<text x="65" y="400" fill="#374151" font-size="12">set_commands replaces the whole list (ECI only,</text>
+<text x="65" y="415" fill="#374151" font-size="12">after now, one per base tick); at the burn the</text>
+<text x="65" y="430" fill="#374151" font-size="12">execution-error model turns commanded into</text>
+<text x="65" y="445" fill="#374151" font-size="12">executed (the same object without one)</text>
+<path d="M55,413 L47,413 L47,244 L53,244" fill="none" stroke="#d97706" stroke-width="1.5" marker-end="url(#orange)"/>
+<text x="44" y="330" fill="#d97706" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke" text-anchor="middle" font-size="10" transform="rotate(-90 44 330)">executed Δv</text>
+<text x="162" y="486" fill="#6b7280" font-size="11">random streams: one per name</text>
+<line x1="500" y1="166" x2="500" y2="476" stroke="#dc2626" stroke-width="2" stroke-dasharray="8,5"/>
+<rect x="332.0" y="148" width="336.0" height="14" fill="#ffffff"/>
+<text x="500" y="158" fill="#dc2626" text-anchor="middle" font-size="11">boundary (boundary.py): only frozen values, read-only arrays</text>
+<rect x="630" y="172" width="345" height="300" rx="6" fill="#2563eb" stroke="#2563eb" stroke-width="1.5" fill-opacity="0.06"/>
+<text x="642" y="192" fill="#2563eb" font-weight="bold">FLIGHT SOFTWARE, one per satellite: no truth</text>
+<rect x="645" y="205" width="300" height="92" rx="6" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+<text x="655" y="222" fill="#2563eb" font-size="12" font-weight="bold">OrbitTracker (navigation.py)</text>
+<text x="655" y="238" fill="#374151" font-size="12">one EKF on itself and the satellites it tracks,</text>
+<text x="655" y="253" fill="#374151" font-size="12">jointly; assumed sensor models; predicts split at</text>
+<text x="655" y="268" fill="#374151" font-size="12">its own commanded burns; estimate at the wake</text>
+<text x="655" y="283" fill="#374151" font-size="12">(time of validity)</text>
+<rect x="645" y="315" width="300" height="50" rx="6" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+<text x="655" y="332" fill="#2563eb" font-size="12" font-weight="bold">guidance(inputs, estimate)</text>
+<text x="655" y="348" fill="#374151" font-size="12">no-op (OpenLoop) / planner (PlanningFlightSoftware)</text>
+<rect x="645" y="383" width="300" height="76" rx="6" fill="#ffffff" stroke="#d97706" stroke-width="1.5"/>
+<text x="655" y="400" fill="#d97706" font-size="12" font-weight="bold">CommandSchedule (schedule.py)</text>
+<text x="655" y="416" fill="#374151" font-size="12">queue, queue_plan, cancel, replan; commands(x̂)</text>
+<text x="655" y="431" fill="#374151" font-size="12">points RIC burns to ECI with the estimate</text>
+<text x="655" y="446" fill="#374151" font-size="12">(the full pending list, every wake)</text>
+<path d="M795,297 L795,313" fill="none" stroke="#2563eb" stroke-width="1.5" marker-end="url(#blue)"/>
+<path d="M795,365 L795,381" fill="none" stroke="#2563eb" stroke-width="1.5" marker-end="url(#blue)"/>
+<path d="M945,421 L952,421 L952,251 L947,251" fill="none" stroke="#d97706" stroke-width="1.5" marker-end="url(#orange)" stroke-dasharray="4,3"/>
+<text x="966" y="340" fill="#d97706" text-anchor="middle" font-size="10" transform="rotate(90 966 340)">commanded burns, at the next wake</text>
+<path d="M355,222 L643,222" fill="none" stroke="#1f2937" stroke-width="1.5" marker-end="url(#ink)"/>
+<rect x="400.8" y="203" width="198.5" height="14" fill="#ffffff"/>
+<text x="500" y="213" fill="#1f2937" text-anchor="middle" font-size="11">InitialKnowledge(x̂₀, P₀), at reset</text>
+<rect x="376.0" y="227" width="248.0" height="14" fill="#ffffff"/>
+<text x="500" y="237" fill="#6b7280" text-anchor="middle" font-size="11">per (owner, target): world.initial_knowledge</text>
+<rect x="417.2" y="240" width="165.5" height="14" fill="#ffffff"/>
+<text x="500" y="250" fill="#6b7280" text-anchor="middle" font-size="11">→ fsw.reset(clock, knowledge)</text>
+<path d="M355,320 L385,320 L385,288 L643,288" fill="none" stroke="#16a34a" stroke-width="1.5" marker-end="url(#green)"/>
+<rect x="438.2" y="256" width="143.5" height="14" fill="#ffffff"/>
+<text x="510" y="266" fill="#16a34a" text-anchor="middle" font-size="11">Measurement(k, t, sensor,</text>
+<rect x="452.0" y="269" width="116.0" height="14" fill="#ffffff"/>
+<text x="510" y="279" fill="#16a34a" text-anchor="middle" font-size="11">observer, target, z)</text>
+<rect x="399.8" y="293" width="220.5" height="14" fill="#ffffff"/>
+<text x="510" y="303" fill="#6b7280" text-anchor="middle" font-size="11">world.measure(); buffered per observer;</text>
+<rect x="402.5" y="306" width="215.0" height="14" fill="#ffffff"/>
+<text x="510" y="316" fill="#6b7280" text-anchor="middle" font-size="11">at its wake: step(FlightSoftwareInput(</text>
+<rect x="397.0" y="319" width="226.0" height="14" fill="#ffffff"/>
+<text x="510" y="329" fill="#6b7280" text-anchor="middle" font-size="11">k, t, measurements since the last wake))</text>
+<path d="M645,425 L357,425" fill="none" stroke="#d97706" stroke-width="1.5" marker-end="url(#orange)"/>
+<rect x="395.2" y="402" width="209.5" height="14" fill="#ffffff"/>
+<text x="500" y="412" fill="#d97706" text-anchor="middle" font-size="11">commands: the full pending list (ECI)</text>
+<rect x="411.8" y="431" width="176.5" height="14" fill="#ffffff"/>
+<text x="500" y="441" fill="#6b7280" text-anchor="middle" font-size="11">FlightSoftwareOutput.commands →</text>
+<rect x="414.5" y="444" width="171.0" height="14" fill="#ffffff"/>
+<text x="500" y="454" fill="#6b7280" text-anchor="middle" font-size="11">world.set_commands, in phase 4</text>
+<path d="M880,110 L880,170" fill="none" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#purple)"/>
+<text x="874" y="128" fill="#7c3aed" text-anchor="end" font-size="11">act(k, action) → command list</text>
+<path d="M660,170 L660,112" fill="none" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#purple)"/>
+<text x="654" y="128" fill="#7c3aed" text-anchor="end" font-size="11">observe(): own estimate</text>
+<path d="M300,110 L300,170" fill="none" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#purple)"/>
+<text x="306" y="128" fill="#7c3aed" font-size="11">Mission.commit → world.set_commands</text>
+<rect x="40" y="530" width="420" height="150" rx="6" fill="#ffffff" stroke="#1f2937" stroke-width="1.5"/>
+<text x="52" y="550" fill="#1f2937" font-weight="bold">REFEREE (referee.py): scores from truth</text>
+<text x="52" y="568" fill="#374151" font-size="12">reset(clock, satellites, truth at tick 0)</text>
+<text x="52" y="583" fill="#374151" font-size="12">score(RefereeInput) every scoring_period: k, t, k_from, truth</text>
+<text x="52" y="598" fill="#374151" font-size="12">snapshot (S, 6), manoeuvres and reports since k_from</text>
+<text x="52" y="613" fill="#374151" font-size="12">→ Score: rewards, terminations, truncations per satellite</text>
+<text x="52" y="628" fill="#374151" font-size="12">(the mission fills in the rest, truncates all at t_max)</text>
+<text x="52" y="643" fill="#374151" font-size="12">Nothing it sees reaches a flight software.</text>
+<rect x="540" y="530" width="420" height="150" rx="6" fill="#ffffff" stroke="#1f2937" stroke-width="1.5"/>
+<text x="552" y="550" fill="#1f2937" font-weight="bold">RECORDER (recorder.py): passive, on one log grid</text>
+<text x="552" y="568" fill="#374151" font-size="12">record_truth(k, world.states) on log-grid ticks</text>
+<text x="552" y="583" fill="#374151" font-size="12">record_manoeuvre(CarriedOutManoeuvre)</text>
+<text x="552" y="598" fill="#374151" font-size="12">record_output(sat, output): estimates, updates</text>
+<text x="552" y="613" fill="#374151" font-size="12">recording &quot;full&quot; / &quot;thin&quot; (truth, manoeuvres) / &quot;off&quot;</text>
+<text x="552" y="628" fill="#374151" font-size="12">log() → MissionLog → tag.viz.scene_from_mission_log</text>
+<path d="M150,472 L150,528" fill="none" stroke="#1f2937" stroke-width="1.5" marker-end="url(#ink)"/>
+<text x="156" y="515" fill="#1f2937" font-size="11">truth, executed</text>
+<path d="M355,472 L355,494 L570,494 L570,528" fill="none" stroke="#1f2937" stroke-width="1.5" marker-end="url(#ink)"/>
+<text x="576" y="512" fill="#1f2937" font-size="11">truth, manoeuvres</text>
+<path d="M880,472 L880,528" fill="none" stroke="#2563eb" stroke-width="1.5" marker-end="url(#blue)"/>
+<text x="874" y="512" fill="#2563eb" text-anchor="end" font-size="11">reports</text>
+<path d="M760,472 L760,518 L420,518 L420,528" fill="none" stroke="#2563eb" stroke-width="1.5" marker-end="url(#blue)"/>
+<text x="754" y="512" fill="#2563eb" text-anchor="end" font-size="11">reports</text>
+<path d="M40,605 L28,605 L28,77 L38,77" fill="none" stroke="#1f2937" stroke-width="1.5" marker-end="url(#ink)"/>
+<text x="24" y="400" fill="#1f2937" text-anchor="middle" font-size="11" transform="rotate(-90 24 400)">Score, returned by Mission.step()</text>
+<text x="40" y="700" fill="#6b7280" font-size="11">Mission: run() = step() until t_max; it keeps each observer&#x27;s measurement buffer and holds the outputs until phase 4.</text>
+<text x="40" y="715" fill="#6b7280" font-size="11">Reports = FlightSoftwareOutput.estimates (Estimate: k, t, x, P, unabsorbed_run) and .updates (UpdateRecord: outcome, NIS).</text>
+<text x="20" y="760" fill="#1f2937" font-size="15" font-weight="bold">2. One step(), tick k → k+1: every flight software reads the same snapshot; nothing is written before phase 4</text>
+<rect x="40" y="782" width="205" height="112" rx="6" fill="#ffffff" stroke="#1f2937" stroke-width="1.5"/>
+<text x="50" y="801" fill="#1f2937" font-weight="bold">1. execute</text>
+<text x="50" y="819" fill="#374151" font-size="12">world.advance(ticks): burns in</text>
+<text x="50" y="834" fill="#374151" font-size="12">(tₖ, tₖ₊₁] at their exact τ,</text>
+<text x="50" y="849" fill="#374151" font-size="12">commanded → executed; truth</text>
+<text x="50" y="864" fill="#374151" font-size="12">to tₖ₊₁ with each tick&#x27;s kick</text>
+<text x="50" y="879" fill="#374151" font-size="12">→ recorder.record_manoeuvre</text>
+<path d="M245,838.0 L276,838.0" fill="none" stroke="#1f2937" stroke-width="1.5" marker-end="url(#ink)"/>
+<rect x="278" y="782" width="205" height="112" rx="6" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+<text x="288" y="801" fill="#16a34a" font-weight="bold">2. measure</text>
+<text x="288" y="819" fill="#374151" font-size="12">world.measure(): sensors due</text>
+<text x="288" y="834" fill="#374151" font-size="12">at k+1, on the truth snapshot,</text>
+<text x="288" y="849" fill="#374151" font-size="12">in declared order; each</text>
+<text x="288" y="864" fill="#374151" font-size="12">Measurement buffered for its</text>
+<text x="288" y="879" fill="#374151" font-size="12">observer</text>
+<path d="M483,838.0 L514,838.0" fill="none" stroke="#1f2937" stroke-width="1.5" marker-end="url(#ink)"/>
+<rect x="516" y="782" width="205" height="112" rx="6" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+<text x="526" y="801" fill="#2563eb" font-weight="bold">3. flight software</text>
+<text x="526" y="819" fill="#374151" font-size="12">each due at k+1 (k+1 a multiple</text>
+<text x="526" y="834" fill="#374151" font-size="12">of its wake): fsw.step(input)</text>
+<text x="526" y="849" fill="#374151" font-size="12">on its buffer; reads only,</text>
+<text x="526" y="864" fill="#374151" font-size="12">outputs held back</text>
+<text x="526" y="879" fill="#374151" font-size="12"></text>
+<path d="M721,838.0 L752,838.0" fill="none" stroke="#1f2937" stroke-width="1.5" marker-end="url(#ink)"/>
+<rect x="754" y="782" width="205" height="112" rx="6" fill="#ffffff" stroke="#d97706" stroke-width="1.5"/>
+<text x="764" y="801" fill="#d97706" font-weight="bold">4. commit, score, record</text>
+<text x="764" y="819" fill="#374151" font-size="12">world.set_commands(sat,</text>
+<text x="764" y="834" fill="#374151" font-size="12">output.commands); referee.score</text>
+<text x="764" y="849" fill="#374151" font-size="12">→ Score; recorder.record_truth,</text>
+<text x="764" y="864" fill="#374151" font-size="12">record_output</text>
+<text x="764" y="879" fill="#374151" font-size="12"></text>
+<path d="M278,904 L278,910 L721,910 L721,904" fill="none" stroke="#2563eb"/>
+<text x="499.5" y="925" fill="#2563eb" text-anchor="middle" font-size="11">READ: same snapshot for all, any order gives the same run</text>
+<path d="M754,904 L754,910 L959,910 L959,904" fill="none" stroke="#d97706"/>
+<text x="754" y="925" fill="#d97706" font-size="11">WRITE: effective next tick</text>
+<rect x="754" y="940" width="205" height="54" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="1.5" fill-opacity="0.06"/>
+<text x="764" y="957" fill="#7c3aed" font-size="11">between steps, on a decision tick:</text>
+<text x="764" y="972" fill="#7c3aed" font-size="11">MissionEnv: act for every agent,</text>
+<text x="764" y="987" fill="#7c3aed" font-size="11">then Mission.commit each</text>
+<path d="M944,896 L944,938" fill="none" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#purple)" stroke-dasharray="4,3"/>
+<path d="M754,967 L142.5,967 L142.5,898" fill="none" stroke="#6b7280" stroke-width="1.5" marker-end="url(#muted)" stroke-dasharray="4,3"/>
+<text x="150.5" y="945" fill="#6b7280" font-size="11">next step(). With skip_idle it jumps to the next event tick; phase 1 steps</text>
+<text x="150.5" y="960" fill="#6b7280" font-size="11">the idle ticks between, each with its own kick (same result, bit for bit).</text>
+<text x="20" y="1010" fill="#1f2937" font-size="15" font-weight="bold">3. Rate groups on one base tick (example: Δ = 1 s; every period a whole multiple of Δ, held as a tick count)</text>
+<line x1="250.0" y1="1036" x2="250.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="284.5" y1="1036" x2="284.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="319.0" y1="1036" x2="319.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="353.5" y1="1036" x2="353.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="388.0" y1="1036" x2="388.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="422.5" y1="1036" x2="422.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="457.0" y1="1036" x2="457.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="491.5" y1="1036" x2="491.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="526.0" y1="1036" x2="526.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="560.5" y1="1036" x2="560.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="595.0" y1="1036" x2="595.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="629.5" y1="1036" x2="629.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="664.0" y1="1036" x2="664.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="698.5" y1="1036" x2="698.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="733.0" y1="1036" x2="733.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="767.5" y1="1036" x2="767.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="802.0" y1="1036" x2="802.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="836.5" y1="1036" x2="836.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="871.0" y1="1036" x2="871.0" y2="1268" stroke="#e5e7eb"/>
+<line x1="905.5" y1="1036" x2="905.5" y2="1268" stroke="#e5e7eb"/>
+<line x1="940.0" y1="1036" x2="940.0" y2="1268" stroke="#e5e7eb"/>
+<text x="40" y="1052" fill="#1f2937" font-size="12">base tick Δ = 1 s</text>
+<line x1="250" y1="1048" x2="940.0" y2="1048" stroke="#9ca3af"/>
+<line x1="250.0" y1="1043" x2="250.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="284.5" y1="1043" x2="284.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="319.0" y1="1043" x2="319.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="353.5" y1="1043" x2="353.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="388.0" y1="1043" x2="388.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="422.5" y1="1043" x2="422.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="457.0" y1="1043" x2="457.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="491.5" y1="1043" x2="491.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="526.0" y1="1043" x2="526.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="560.5" y1="1043" x2="560.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="595.0" y1="1043" x2="595.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="629.5" y1="1043" x2="629.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="664.0" y1="1043" x2="664.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="698.5" y1="1043" x2="698.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="733.0" y1="1043" x2="733.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="767.5" y1="1043" x2="767.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="802.0" y1="1043" x2="802.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="836.5" y1="1043" x2="836.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="871.0" y1="1043" x2="871.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="905.5" y1="1043" x2="905.5" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<line x1="940.0" y1="1043" x2="940.0" y2="1053" stroke="#1f2937" stroke-width="1.5"/>
+<text x="40" y="1082" fill="#16a34a" font-size="12">sensor A, every 3 s</text>
+<line x1="250" y1="1078" x2="940.0" y2="1078" stroke="#9ca3af"/>
+<circle cx="353.5" cy="1078" r="5" fill="#16a34a"/>
+<circle cx="457.0" cy="1078" r="5" fill="#16a34a"/>
+<circle cx="560.5" cy="1078" r="5" fill="#16a34a"/>
+<circle cx="664.0" cy="1078" r="5" fill="#16a34a"/>
+<circle cx="767.5" cy="1078" r="5" fill="#16a34a"/>
+<circle cx="871.0" cy="1078" r="5" fill="#16a34a"/>
+<text x="40" y="1112" fill="#16a34a" font-size="12">sensor B, every 5 s</text>
+<line x1="250" y1="1108" x2="940.0" y2="1108" stroke="#9ca3af"/>
+<circle cx="422.5" cy="1108" r="5" fill="#16a34a"/>
+<circle cx="595.0" cy="1108" r="5" fill="#16a34a"/>
+<circle cx="767.5" cy="1108" r="5" fill="#16a34a"/>
+<circle cx="940.0" cy="1108" r="5" fill="#16a34a"/>
+<text x="40" y="1142" fill="#2563eb" font-size="12">flight software wake, 10 s</text>
+<line x1="250" y1="1138" x2="940.0" y2="1138" stroke="#9ca3af"/>
+<rect x="589.0" y="1132" width="12" height="12" fill="#2563eb"/>
+<rect x="934.0" y="1132" width="12" height="12" fill="#2563eb"/>
+<text x="40" y="1172" fill="#7c3aed" font-size="12">RL decision, 20 s</text>
+<line x1="250" y1="1168" x2="940.0" y2="1168" stroke="#9ca3af"/>
+<path d="M250.0,1161 L257.0,1168 L250.0,1175 L243.0,1168 z" fill="#7c3aed"/>
+<path d="M940.0,1161 L947.0,1168 L940.0,1175 L933.0,1168 z" fill="#7c3aed"/>
+<text x="40" y="1202" fill="#6b7280" font-size="12">log grid, 10 s (gcd of wakes)</text>
+<line x1="250" y1="1198" x2="940.0" y2="1198" stroke="#9ca3af"/>
+<rect x="248.0" y="1190" width="4" height="16" fill="#6b7280"/>
+<rect x="593.0" y="1190" width="4" height="16" fill="#6b7280"/>
+<rect x="938.0" y="1190" width="4" height="16" fill="#6b7280"/>
+<text x="40" y="1232" fill="#d97706" font-size="12">commanded burn, t = 12.4 s</text>
+<line x1="250" y1="1228" x2="940.0" y2="1228" stroke="#9ca3af"/>
+<line x1="677.8" y1="1219" x2="677.8" y2="1237" stroke="#d97706" stroke-width="3"/>
+<path d="M664.0,1240 L698.5,1240" stroke="#d97706" stroke-width="1.5"/>
+<rect x="703.5" y="1222" width="281.0" height="14" fill="#ffffff"/>
+<text x="706.5" y="1232" fill="#d97706" font-size="11">step (t₁₂, t₁₃]: k = 13, τ = 0.4 s (Clock.tick_of)</text>
+<text x="40" y="1262" fill="#1f2937" font-size="12">step() lands on (skip_idle)</text>
+<line x1="250" y1="1258" x2="940.0" y2="1258" stroke="#9ca3af"/>
+<circle cx="353.5" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<circle cx="422.5" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<circle cx="457.0" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<circle cx="560.5" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<circle cx="595.0" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<circle cx="664.0" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<circle cx="698.5" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<circle cx="767.5" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<circle cx="871.0" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<circle cx="940.0" cy="1258" r="6" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+<text x="250.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">0</text>
+<text x="284.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">1</text>
+<text x="319.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">2</text>
+<text x="353.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">3</text>
+<text x="388.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">4</text>
+<text x="422.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">5</text>
+<text x="457.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">6</text>
+<text x="491.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">7</text>
+<text x="526.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">8</text>
+<text x="560.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">9</text>
+<text x="595.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">10</text>
+<text x="629.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">11</text>
+<text x="664.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">12</text>
+<text x="698.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">13</text>
+<text x="733.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">14</text>
+<text x="767.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">15</text>
+<text x="802.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">16</text>
+<text x="836.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">17</text>
+<text x="871.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">18</text>
+<text x="905.5" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">19</text>
+<text x="940.0" y="1284" fill="#6b7280" text-anchor="middle" font-size="11">20</text>
+<text x="240" y="1284" fill="#6b7280" text-anchor="end" font-size="11">k</text>
+<rect x="260.8" y="1132" width="275.5" height="14" fill="#ffffff"/>
+<text x="263.8" y="1142" fill="#2563eb" font-size="11">buffer (t₀, t₁₀]: the samples at 3, 5, 6, 9, 10 →</text>
+<text x="40" y="1310" fill="#374151" font-size="12">At a wake the tracker predicts to each sample over its own interval (Clock.interval), updates, then predicts to the wake:</text>
+<text x="40" y="1325" fill="#374151" font-size="12">the estimate&#x27;s time of validity, which is on the log grid. Flight software never wakes at tick 0 (reset hands it the initial</text>
+<text x="40" y="1340" fill="#374151" font-size="12">knowledge there). Sensors due on one tick are taken in declared order. Mission._event_ticks (wakes, log, decision, scoring)</text>
+<text x="40" y="1355" fill="#374151" font-size="12">plus World.next_event_tick (samples, burns) give the ticks step() lands on; the referee scores its scoring ticks, k − k_from each.</text>
+</svg>

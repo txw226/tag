@@ -14,6 +14,7 @@ import numpy as np
 import numpy.typing as npt
 
 from tag.propagation._propagation import TwoBodyOrbit
+from tag.propagation._types import read_only
 from tag.propagation.epoch import calendar_epoch_utc
 from tag.propagation.manoeuvre import Manoeuvre, check_manoeuvre_times
 
@@ -56,9 +57,9 @@ class Ephemeris:
     ) -> None:
         # Explicit, so inputs may be any array-like while the fields stay typed as float64 arrays.
         object.__setattr__(self, "epoch", calendar_epoch_utc(epoch))
-        object.__setattr__(self, "ts", _read_only_copy(ts))
-        object.__setattr__(self, "eci_states", _read_only_copy(eci_states))
-        object.__setattr__(self, "covariances", None if covariances is None else _read_only_copy(covariances))
+        object.__setattr__(self, "ts", read_only(ts))
+        object.__setattr__(self, "eci_states", read_only(eci_states))
+        object.__setattr__(self, "covariances", None if covariances is None else read_only(covariances))
         self._validate()
 
     def _validate(self) -> None:
@@ -113,9 +114,3 @@ class Ephemeris:
                 states[after] = orbit.propagate_many(times[after] - t_start)
             states[times == t_start] = post  # exactly the post-burn state, not a round trip through the orbit
         return cls(epoch, times, states)
-
-
-def _read_only_copy(array: npt.ArrayLike) -> npt.NDArray[np.float64]:
-    copy = np.array(array, dtype=np.float64)
-    copy.flags.writeable = False
-    return copy

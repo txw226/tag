@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -73,6 +74,14 @@ def _controls(us: ArrayLike | None, N: int) -> NDArray | None:
     return us
 
 
+@functools.cache
+def _identity(n: int) -> NDArray:
+    """The (n, n) identity, read-only, built once per n."""
+    eye = np.eye(n)
+    eye.flags.writeable = False
+    return eye
+
+
 def joseph_update(
     x: NDArray, P: NDArray, y: NDArray, H: NDArray, R: NDArray
 ) -> tuple[NDArray, NDArray, NDArray, NDArray]:
@@ -86,14 +95,14 @@ def joseph_update(
 
     x = x + K @ y
     # Joseph form: stays symmetric positive semi-definite despite round-off.
-    IKH = np.eye(len(x)) - K @ H
+    IKH = _identity(len(x)) - K @ H
     P = IKH @ P @ IKH.T + K @ R @ K.T
     return x, 0.5 * (P + P.T), S, K
 
 
 class KalmanFilterBase:
     """Predict/update driver loop. Subclasses set ``x``, ``P``, ``n``, call
-    ``_init_acceptance`` and define ``predict(u)`` and ``update(z)``; ``update`` computes a
+    ``_init_acceptance`` and define ``predict(u, dt)`` and ``update(z)``; ``update`` computes a
     candidate posterior and hands it to ``_accept``.
 
     Rejected updates and lock-out:
@@ -111,6 +120,16 @@ class KalmanFilterBase:
     accept_posterior: AcceptPosterior | None = None
     max_consecutive_unabsorbed: int | None = None
     consecutive_unabsorbed: int = 0
+    y: NDArray | None = None  # innovation of the last update (kept for a rejected one)
+    S: NDArray | None = None  # its covariance
+
+    @property
+    def nis(self) -> float:
+        """Normalized innovation squared yᵀS⁻¹y of the last update that had a measurement (kept for a rejected
+        one; a skipped update leaves it unchanged), NaN before any."""
+        if self.y is None or self.S is None:
+            return float("nan")
+        return float(self.y @ np.linalg.solve(self.S, self.y))
 
     def _init_acceptance(
         self, accept_posterior: AcceptPosterior | None, max_consecutive_unabsorbed: int | None
@@ -128,8 +147,11 @@ class KalmanFilterBase:
         self.x, self.P = x, P
         return UpdateOutcome.ABSORBED
 
-    def _end_step(self, outcomes: list[UpdateOutcome], k: int | None = None) -> None:
-        """Advance the lock-out counter with one step's update outcomes; raise past the limit."""
+    def end_step(self, outcomes: list[UpdateOutcome], k: int | None = None) -> None:
+        """Advance the lock-out counter with one step's update outcomes; raise past the limit.
+
+        ``step``, ``filter`` and ``filter_sensors`` call it; a caller driving ``predict`` and ``update`` itself
+        calls it once after each predict's updates (an empty list: no measurement, the counter is left)."""
         if UpdateOutcome.ABSORBED in outcomes:
             self.consecutive_unabsorbed = 0
         elif any(o in _UNABSORBED for o in outcomes):
@@ -142,17 +164,17 @@ class KalmanFilterBase:
                 f"(rejected updates), more than max_consecutive_unabsorbed={limit}"
             )
 
-    def predict(self, u: ArrayLike | None = None) -> None:
+    def predict(self, u: ArrayLike | None = None, dt: float | None = None) -> None:
         raise NotImplementedError
 
     def update(self, z: ArrayLike | None) -> UpdateOutcome:
         raise NotImplementedError
 
-    def step(self, z: ArrayLike | None, u: ArrayLike | None = None) -> UpdateOutcome:
-        """One predict + update cycle, counted towards lock-out."""
-        self.predict(u)
+    def step(self, z: ArrayLike | None, u: ArrayLike | None = None, dt: float | None = None) -> UpdateOutcome:
+        """One predict (over ``dt``, if the filter supports it) + update cycle, counted towards lock-out."""
+        self.predict(u, dt)
         outcome = self.update(z)
-        self._end_step([outcome])
+        self.end_step([outcome])
         return outcome
 
     def filter(self, zs: ArrayLike, us: ArrayLike | None = None) -> FilterResult:
@@ -181,6 +203,6 @@ class KalmanFilterBase:
             out.x_post[k], out.P_post[k] = self.x, self.P
             out.skipped[k, 0] = outcome is UpdateOutcome.SKIPPED
             out.rejected[k, 0] = outcome is UpdateOutcome.REJECTED
-            self._end_step([outcome], k)
+            self.end_step([outcome], k)
             out.unabsorbed_run[k] = self.consecutive_unabsorbed
         return out

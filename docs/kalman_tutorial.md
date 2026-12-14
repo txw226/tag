@@ -2,7 +2,7 @@
 
 How a Kalman filter works and how to tell whether yours is working. This is about the ideas, not this library's API; every
 section points at a runnable demo that shows the idea. Run each demo from the repo root; it prints a summary and opens an
-interactive plot (also saved in `examples/filtering/out/`). Add `--no-show` to skip opening the browser and `--seed N` for another run.
+interactive plot (also saved in `examples/filtering/out/`). The demos are in `examples/filtering/`, except `manoeuvre_ekf.py`, which runs on the mission simulation and is in `examples/` (output in `examples/out/`). Add `--no-show` to skip opening the browser and `--seed N` for another run.
 
 | § | Topic | Demo |
 |---|---|---|
@@ -184,7 +184,7 @@ Other common causes, demonstrated elsewhere:
 | cause | symptom | where |
 |---|---|---|
 | unmodelled dynamics (missing physics) | errors drift outside ±2σ, NEES ≫ n, NIS high and correlated | `drag_lkf_vs_ekf.py` (LKF) |
-| unmodelled manoeuvre (a sudden Δv the filter isn't told about) | error leaves the envelope at the burn, NEES jumps ~100×, slow recovery; pass the burn as a control and it stays consistent | `manoeuvre_ekf.py` |
+| unmodelled manoeuvre (a sudden Δv the filter isn't told about) | error leaves the envelope at the burn, NEES jumps to ~1600 at the next fix (mean ~90 after the burn vs ~6 known), slow recovery; pass the burn as a control and it stays consistent | `examples/manoeuvre_ekf.py` |
 | strong nonlinearity vs uncertainty | EKF overconfident, occasional huge NEES spikes | camera close to the target (fusion demo docstring) |
 | poor observability / geometry | σ stays large in some direction; heavy-tailed errors | stereo only, at field-of-view edges (fusion) |
 | Q or R mis-set | see §6 | `tuning_sweep.py` |
