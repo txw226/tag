@@ -22,6 +22,7 @@ over one measurement stream per sensor.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
@@ -58,7 +59,7 @@ class MeasurementModel(Protocol):
 
 def _checked_dt(dt: float) -> float:
     dt = float(dt)
-    if not (np.isfinite(dt) and dt > 0):
+    if not (math.isfinite(dt) and dt > 0):
         raise ValueError(f"dt must be finite and > 0, got {dt}")
     return dt
 

@@ -21,9 +21,13 @@ class GnssPosition(Sensor):
             raise ValueError(f"dim must be 2 or 3, got {dim}")
         super().__init__([std] * dim, every, name)
         self.dim = dim
+        self._H: dict[int, NDArray] = {}  # H by state length: it's constant, and built once each
 
     def h(self, x: NDArray) -> NDArray:
         return np.array(x[: self.dim], dtype=float)
 
     def H_jac(self, x: NDArray) -> NDArray:
-        return self._pad(np.eye(self.dim), x)
+        n = len(x)
+        if n not in self._H:
+            self._H[n] = self._pad(np.eye(self.dim), x)
+        return self._H[n].copy()

@@ -32,6 +32,7 @@ from tag.propagation import (
     Satellite,
     WhiteNoiseAcceleration,
     propagate_burn_step,
+    propagate_kicked,
     propagate_many,
 )
 
@@ -137,17 +138,29 @@ class World:
         """Step every satellite's truth ``ticks`` base ticks, from tick k to k + ``ticks``, one tick at a time:
         two-body over the base tick through any commanded manoeuvre in (t_j, t_{j+1}] at its exact offset, plus
         that tick's noise kick. The kicks of all ``ticks`` ticks are drawn at once (equal to drawing them tick by
-        tick, so the result doesn't depend on how the ticks are grouped) and every satellite without a burn is
-        propagated in one batched call. Returns ``(satellite, commanded, executed)`` for each manoeuvre carried out,
-        in time order (executed = commanded, the same object, without an execution-error model; otherwise an ECI manoeuvre
-        at the same time drawn from the satellite's own execution stream, only when it burns)."""
-        kicks = np.stack([self._noise.draw(rng, ticks) for rng in self._truth_rngs], axis=1)  # (ticks, S, 6)
+        tick, so the result doesn't depend on how the ticks are grouped); every stretch of ticks without a burn is
+        stepped in one compiled call (:func:`~tag.propagation.propagate_kicked`), and a tick with a burn
+        propagates its burning satellites through :func:`~tag.propagation.propagate_burn_step`. Returns
+        ``(satellite, commanded, executed)`` for each manoeuvre carried out, in time order (executed = commanded,
+        the same object, without an execution-error model; otherwise an ECI manoeuvre at the same time drawn from
+        the satellite's own execution stream, only when it burns)."""
+        normals = np.empty((len(self.satellites), ticks, 6))
+        for rng, z in zip(self._truth_rngs, normals, strict=True):
+            rng.standard_normal(out=z)
+        kicks = self._noise.kicks(normals).transpose(1, 0, 2)  # (ticks, S, 6), each satellite's draw(rng, ticks)
         dt = self.clock.base_tick
-        dts = np.array([dt])
+        start, end = self.k, self.k + ticks
+        burn_ticks = sorted({k for commands in self._commands for k in commands if start < k <= end})
         done = []
-        for kick in kicks:
-            k = self.k + 1
-            x = propagate_many(self._states, dts, self.mu)[:, 0]
+        for k in [*burn_ticks, None]:
+            # The burn-free ticks before k (to the end for None), then tick k itself.
+            stop = end if k is None else k - 1
+            if stop > self.k:
+                self._states = propagate_kicked(self._states, dt, kicks[self.k - start : stop - start], self.mu)
+                self.k = stop
+            if k is None:
+                break
+            x = propagate_many(self._states, [dt], self.mu)[:, 0]
             for i, commands in enumerate(self._commands):
                 command = commands.pop(k, None)
                 if command is not None:
@@ -159,7 +172,7 @@ class World:
                         )
                     x[i] = propagate_burn_step(self._states[i], dt, executed.dv, tau, mu=self.mu)
                     done.append((self.satellites[i], command, executed))
-            self._states = x + kick
+            self._states = x + kicks[k - 1 - start]
             self.k = k
         return tuple(done)
 
