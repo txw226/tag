@@ -124,10 +124,9 @@ def _run(fsw: FlightSoftware) -> MissionLog:
 )
 def test_the_world_refuses_commands_in_the_past_two_in_one_tick_or_unpointed(commands, match):
     mission = Mission(_scenario(), [Raw({10: commands})], np.random.default_rng(0))
-    for _ in range(9):
-        mission.step()
     with pytest.raises(ValueError, match=match):
-        mission.step()
+        mission.run()
+    assert mission.world.k == 10  # raised at the wake that emitted them
 
 
 def test_two_burns_on_adjacent_ticks_are_fine_but_not_in_one_tick_including_its_end():
