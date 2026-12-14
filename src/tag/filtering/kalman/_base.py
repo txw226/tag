@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -73,6 +74,14 @@ def _controls(us: ArrayLike | None, N: int) -> NDArray | None:
     return us
 
 
+@functools.cache
+def _identity(n: int) -> NDArray:
+    """The (n, n) identity, read-only, built once per n."""
+    eye = np.eye(n)
+    eye.flags.writeable = False
+    return eye
+
+
 def joseph_update(
     x: NDArray, P: NDArray, y: NDArray, H: NDArray, R: NDArray
 ) -> tuple[NDArray, NDArray, NDArray, NDArray]:
@@ -86,7 +95,7 @@ def joseph_update(
 
     x = x + K @ y
     # Joseph form: stays symmetric positive semi-definite despite round-off.
-    IKH = np.eye(len(x)) - K @ H
+    IKH = _identity(len(x)) - K @ H
     P = IKH @ P @ IKH.T + K @ R @ K.T
     return x, 0.5 * (P + P.T), S, K
 
