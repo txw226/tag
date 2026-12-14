@@ -6,13 +6,13 @@ One tick, k -> k + 1, in fixed phases:
    errors, if modelled) and steps every satellite's truth to t_{k+1};
 2. measure: the sensors due at k + 1 measure the truth snapshot, and each measurement is buffered for its observer;
 3. flight software: each one due at k + 1 steps on its buffered measurements; outputs are held back;
-4. commit, score and record: the command lists go to the world, the referee (if any) scores the tick from truth
-   (:mod:`~tag.mission.referee`), and the recorder logs truth and reports.
+4. commit, score and record: the command lists go to the world, the referee (if any) scores from truth on its
+   scoring ticks (:mod:`~tag.mission.referee`), and the recorder logs truth and reports.
 
 Read-then-write: every flight software reads the same snapshot and nothing it returns is applied before phase 4,
 so results don't depend on the order they run in. :meth:`Mission.run` is repeated :meth:`Mission.step`.
 
-Idle-tick skipping: a tick where nothing happens (no sample, wake, burn or log row) runs phase 1 only, so by
+Idle-tick skipping: a tick where nothing happens (no sample, wake, burn, decision, score or log row) runs phase 1 only, so by
 default :meth:`Mission.step` jumps straight to the next tick where something does, found by integer arithmetic on
 the periods, and the world steps the truth through the skipped ticks with every tick's own noise kick, drawn
 together. The results equal visiting every tick (``skip_idle=False``) bit for bit.
@@ -68,8 +68,9 @@ class Mission:
     the greatest common period of the flight software wakes, else the base tick). With ``skip_idle`` (the
     default) each :meth:`step` jumps to the next tick where something happens; without, it advances one tick.
     ``decision_period`` (s) marks the ticks where a decision is taken from outside between steps (the RL adapter's),
-    which are never skipped. ``referee`` scores every tick :meth:`step` reaches (it returns the
-    :class:`~tag.mission.referee.Score`; with ``skip_idle`` the idle ticks between are not scored); ``recording`` is
+    which are never skipped. ``referee`` scores every tick of its scoring period (every base tick by
+    default) and the last, whether or not idle ticks are skipped (scoring ticks are never skipped); :meth:`step`
+    returns its :class:`~tag.mission.referee.Score` there and an empty one on the other ticks it lands on. ``recording`` is
     ``"full"``, ``"thin"`` (truth and manoeuvres only) or ``"off"`` (an empty log), for training; neither changes the
     run.
 
@@ -124,6 +125,15 @@ class Mission:
         self._event_ticks = [*self._wake_ticks, log_ticks]
         if decision_period is not None:
             self._event_ticks.append(clock.ticks(decision_period, "decision_period"))
+        self._scoring_ticks = 1
+        if referee is not None and referee.scoring_period is not None:
+            self._scoring_ticks = clock.ticks(referee.scoring_period, "scoring period of the referee")
+        if referee is not None:
+            self._event_ticks.append(self._scoring_ticks)
+        # What the loop added since the referee last scored (at tick self._k_scored).
+        self._k_scored = 0
+        self._executed: list[tuple[Satellite, Manoeuvre, Manoeuvre]] = []
+        self._outputs: dict[Satellite, list[FlightSoftwareOutput]] = {}
         self._buffers: dict[Satellite, list[Measurement]] = {sat: [] for sat in owners}
 
         knowledge: dict[Satellite, dict] = {sat: {} for sat in owners}
@@ -153,14 +163,14 @@ class Mission:
 
     def step(self) -> Score | None:
         """Advance to the next tick where something happens, through the idle ticks before it (one tick, k -> k + 1,
-        without ``skip_idle``); the referee's score there, with every satellite (reward 0 and not ended unless the
-        referee says so, every one truncated on the last tick), or None without a referee. Raises ``RuntimeError``
+        without ``skip_idle``); the referee's score there (empty off its scoring ticks), with every satellite
+        (reward 0 and not ended unless the referee says so, every one truncated on the last tick), or None without a
+        referee. Raises ``RuntimeError``
         past the last tick."""
         if self.done:
             raise RuntimeError(f"the mission ended at t = {self.clock.time(self.clock.n_ticks)} s")
         world = self.world
         # 1. execute (through the idle ticks)
-        k_from = world.k
         ticks = self._next_event_tick() - world.k if self._skip_idle else 1
         carried_out = world.advance(ticks)
         for satellite, commanded, executed in carried_out:
@@ -180,7 +190,7 @@ class Mission:
         # 4. commit, score and record
         for fsw, output in outputs:
             world.set_commands(fsw.satellite, output.commands)
-        score = None if self.referee is None else self._score(k_from, k, t, carried_out, outputs)
+        score = None if self.referee is None else self._score(k, t, carried_out, outputs)
         self.recorder.record_truth(k, world.states)
         for fsw, output in outputs:
             self.recorder.record_output(fsw.satellite, output)
@@ -188,25 +198,32 @@ class Mission:
 
     def _score(
         self,
-        k_from: int,
         k: int,
         t: float,
         carried_out: tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...],
         outputs: list[tuple[FlightSoftware, FlightSoftwareOutput]],
     ) -> Score:
+        """The referee's score at a scoring tick (or the last), else an empty one; what this step added is kept for
+        the next scoring tick either way, so scores don't depend on which ticks the mission lands on."""
         assert self.referee is not None
-        satellites = self.world.satellites
-        inputs = RefereeInput(
-            k=k,
-            t=t,
-            k_from=k_from,
-            satellites=satellites,
-            truth=read_only(self.world.states),  # a snapshot: the world's view moves on
-            executed=carried_out,
-            outputs=MappingProxyType({fsw.satellite: output for fsw, output in outputs}),
-        )
-        score = self.referee.score(inputs)
+        self._executed += carried_out
+        for fsw, output in outputs:
+            self._outputs.setdefault(fsw.satellite, []).append(output)
         last = self.done
+        satellites = self.world.satellites
+        score = Score()
+        if last or k % self._scoring_ticks == 0:
+            inputs = RefereeInput(
+                k=k,
+                t=t,
+                k_from=self._k_scored,
+                satellites=satellites,
+                truth=read_only(self.world.states),  # a snapshot: the world's view moves on
+                executed=tuple(self._executed),
+                outputs=MappingProxyType({sat: tuple(outs) for sat, outs in self._outputs.items()}),
+            )
+            score = self.referee.score(inputs)
+            self._k_scored, self._executed, self._outputs = k, [], {}
         return Score(
             rewards={sat: float(score.rewards.get(sat, 0.0)) for sat in satellites},
             terminations={sat: bool(score.terminations.get(sat, False)) for sat in satellites},

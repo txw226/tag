@@ -9,7 +9,8 @@ tick 0 (from its initial knowledge); :meth:`MissionEnv.step` hands each action t
 it into its full list of commanded manoeuvres (committed to the world before the mission moves on, all actions read
 before any is committed), then runs the mission's ticks to the next decision wake. Observations and infos come from
 the flight software only; truth reaches a policy only through its reward, the referee's
-(:mod:`~tag.mission.referee`) rewards summed over the step's ticks. A termination from the referee at any tick of
+(:mod:`~tag.mission.referee`) rewards summed over the step's scoring ticks (declare a scoring period of the
+decision period to score once per step and keep idle-tick skipping fast). A termination from the referee at any tick of
 the step ends that agent's episode (its flight software flies on without actions); reaching ``t_max`` truncates every
 agent.
 
@@ -132,7 +133,11 @@ class DeltaVFlightSoftware(OpenLoopFlightSoftware):
 
 
 class _NoReferee:
-    """Rewards 0 and no terminations: the mission still truncates at t_max."""
+    """Rewards 0 and no terminations: the mission still truncates at t_max. Scores only at ``t_max``, so it adds no
+    ticks to the ones the mission lands on."""
+
+    def __init__(self, t_max: float) -> None:
+        self.scoring_period = t_max
 
     def reset(self, clock: Clock, satellites: tuple[Satellite, ...], truth: F64) -> None:
         pass
@@ -165,7 +170,7 @@ class MissionEnv(ParallelEnv):
     ) -> None:
         self.scenario = scenario
         self.flight_software = tuple(flight_software)
-        self.referee: Referee = _NoReferee() if referee is None else referee
+        self.referee: Referee = _NoReferee(scenario.t_max) if referee is None else referee
         self.recording: Recording = recording
         self.log_period = log_period
         policies = [fsw for fsw in self.flight_software if isinstance(fsw, PolicyFlightSoftware)]
