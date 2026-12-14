@@ -209,7 +209,7 @@ A flight software's starting estimate and covariance of one satellite, drawn by 
 _Avoid_: Prior (the filter's predicted state at any step), initial guess
 
 **Log grid**:
-The times a mission log is kept at: every log period from t = 0. Truth is sampled there, and an estimate lands on the row of its time of validity.
+The times a mission log is kept at: every log period from t = 0. Truth is sampled there, and an estimate lands on the row of its time of validity (one off the grid is not logged).
 _Avoid_: Output grid, sample times
 
 **White-noise acceleration**:
