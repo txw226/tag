@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal, get_args
 
 import numpy as np
 from numpy.typing import NDArray
@@ -19,9 +20,10 @@ from tag.mission.boundary import FlightSoftwareOutput, UpdateRecord
 from tag.mission.clock import Clock
 from tag.propagation import Ephemeris, Manoeuvre, Satellite
 
-__all__ = ["FilterLog", "MissionLog", "Recorder"]
+__all__ = ["FilterLog", "MissionLog", "Recorder", "Recording"]
 
 type Pair = tuple[Satellite, Satellite]  # (owner, target)
+type Recording = Literal["full", "thin", "off"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -71,13 +73,23 @@ class _FilterChannel:
 
 
 class Recorder:
-    """Records on ticks 0, ``log_ticks``, 2 ``log_ticks``, ... up to the clock's last tick."""
+    """Records on ticks 0, ``log_ticks``, 2 ``log_ticks``, ... up to the clock's last tick. ``recording`` switches
+    channels off for training: ``"full"`` keeps every channel, ``"thin"`` only truth and manoeuvres (no estimates or
+    filter statistics), ``"off"`` nothing (the log has no rows and no manoeuvres). Raises ``ValueError`` for any
+    other ``recording``."""
 
-    def __init__(self, clock: Clock, satellites: tuple[Satellite, ...], log_ticks: int) -> None:
+    def __init__(
+        self, clock: Clock, satellites: tuple[Satellite, ...], log_ticks: int, recording: Recording = "full"
+    ) -> None:
+        if recording not in get_args(Recording.__value__):
+            raise ValueError(f"recording must be one of {get_args(Recording.__value__)}, got {recording!r}")
         self.clock = clock
         self.satellites = satellites
         self.log_ticks = log_ticks
-        self._ks = range(0, clock.n_ticks + 1, log_ticks)
+        self.recording = recording
+        self._truth_on = recording != "off"
+        self._filters_on = recording == "full"
+        self._ks = range(0, clock.n_ticks + 1, log_ticks) if self._truth_on else range(0)
         self._truth = np.full((len(satellites), len(self._ks), 6), np.nan)
         self._filters: dict[Pair, _FilterChannel] = {}
         self._rows = 0  # log-grid rows reached
@@ -88,17 +100,21 @@ class Recorder:
 
     def record_truth(self, k: int, states: F64) -> None:
         """The (S, 6) truth at tick ``k`` (in satellite order), kept if ``k`` is on the log grid."""
-        row = self._row(k)
+        row = self._row(k) if self._truth_on else None
         if row is not None:
             self._truth[:, row] = states
             self._rows = max(self._rows, row + 1)
 
     def record_manoeuvre(self, satellite: Satellite, commanded: Manoeuvre, executed: Manoeuvre) -> None:
         """A manoeuvre the world carried out for ``satellite``: as commanded and as executed."""
+        if not self._truth_on:
+            return
         self._manoeuvres[satellite].append((commanded, executed))
 
     def record_output(self, owner: Satellite, output: FlightSoftwareOutput) -> None:
-        """``owner``'s report from one wake. Raises ``ValueError`` for an estimate off the log grid."""
+        """``owner``'s report from one wake. Raises ``ValueError`` for an estimate off the log grid (when recorded)."""
+        if not self._filters_on:
+            return
         for estimate in output.estimates:
             row = self._row(estimate.k)
             if row is None:

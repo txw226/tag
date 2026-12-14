@@ -6,8 +6,8 @@ One tick, k -> k + 1, in fixed phases:
    satellite's truth to t_{k+1};
 2. measure: the sensors due at k + 1 measure the truth snapshot, and each measurement is buffered for its observer;
 3. flight software: each one due at k + 1 steps on its buffered measurements; outputs are held back;
-4. commit and record: the command lists go to the world and the recorder logs truth and reports (a referee
-   scoring from truth will join here, #84).
+4. commit, score and record: the command lists go to the world, the referee (if any) scores the tick from truth
+   (:mod:`~tag.mission.referee`), and the recorder logs truth and reports.
 
 Read-then-write: every flight software reads the same snapshot and nothing it returns is applied before phase 4,
 so results don't depend on the order they run in. :meth:`Mission.run` is repeated :meth:`Mission.step`.
@@ -24,12 +24,14 @@ from types import MappingProxyType
 import numpy as np
 from numpy.typing import ArrayLike
 
+from tag.mission._frozen import read_only
 from tag.mission.boundary import FlightSoftware, FlightSoftwareInput, FlightSoftwareOutput, Measurement
 from tag.mission.clock import Clock
-from tag.mission.recorder import MissionLog, Recorder
+from tag.mission.recorder import MissionLog, Recorder, Recording
+from tag.mission.referee import Referee, RefereeInput, Score
 from tag.mission.sensors import TrueSensor
 from tag.mission.world import World
-from tag.propagation import EARTH_MU, Satellite
+from tag.propagation import EARTH_MU, Manoeuvre, Satellite
 
 __all__ = ["Mission", "Scenario"]
 
@@ -56,7 +58,9 @@ class Scenario:
 class Mission:
     """``scenario`` flown by ``flight_software`` (at most one per satellite; a satellite without one just coasts),
     with every random stream rooted in a child of ``rng``. The log grid is every ``log_period`` seconds (default:
-    the greatest common period of the flight software wakes, else the base tick).
+    the greatest common period of the flight software wakes, else the base tick). ``referee`` scores every tick
+    (:meth:`step` returns its :class:`~tag.mission.referee.Score`); ``recording`` is ``"full"``, ``"thin"`` (truth
+    and manoeuvres only) or ``"off"`` (an empty log), for training; neither changes the run.
 
     Construction resets the episode: the world draws each initial knowledge and hands it to its owner's flight
     software. Raises ``ValueError`` for a period that isn't a whole multiple of the base tick (naming it), two
@@ -70,6 +74,8 @@ class Mission:
         rng: np.random.Generator,
         *,
         log_period: float | None = None,
+        referee: Referee | None = None,
+        recording: Recording = "full",
     ) -> None:
         self.clock = clock = Clock(scenario.epoch, scenario.base_tick, scenario.t_max)
         seed = rng.spawn(1)[0].bit_generator.seed_seq
@@ -92,7 +98,8 @@ class Mission:
             log_ticks = math.gcd(*self._wake_ticks) if self._wake_ticks else 1
         else:
             log_ticks = clock.ticks(log_period, "log_period")
-        self.recorder = Recorder(clock, world.satellites, log_ticks)
+        self.recorder = Recorder(clock, world.satellites, log_ticks, recording)
+        self.referee = referee
         self._buffers: dict[Satellite, list[Measurement]] = {sat: [] for sat in owners}
 
         knowledge: dict[Satellite, dict] = {sat: {} for sat in owners}
@@ -103,19 +110,24 @@ class Mission:
         for fsw in self.flight_software:
             fsw.reset(clock, MappingProxyType(knowledge[fsw.satellite]))
         self.recorder.record_truth(0, world.states)
+        if referee is not None:
+            referee.reset(clock, world.satellites, read_only(world.states))
 
     @property
     def done(self) -> bool:
         """Whether the last tick has been reached."""
         return self.world.k >= self.clock.n_ticks
 
-    def step(self) -> None:
-        """Advance one tick, k -> k + 1. Raises ``RuntimeError`` past the last tick."""
+    def step(self) -> Score | None:
+        """Advance one tick, k -> k + 1; the referee's score of it, with every satellite (reward 0 and not ended
+        unless the referee says so, every one truncated on the last tick), or None without a referee. Raises
+        ``RuntimeError`` past the last tick."""
         if self.done:
             raise RuntimeError(f"the mission ended at t = {self.clock.time(self.clock.n_ticks)} s")
         world = self.world
         # 1. execute
-        for satellite, commanded, executed in world.advance():
+        carried_out = world.advance()
+        for satellite, commanded, executed in carried_out:
             self.recorder.record_manoeuvre(satellite, commanded, executed)
         k, t = world.k, self.clock.time(world.k)
         # 2. measure
@@ -129,12 +141,45 @@ class Mission:
                 buffer = self._buffers[fsw.satellite]
                 outputs.append((fsw, fsw.step(FlightSoftwareInput(k=k, t=t, measurements=tuple(buffer)))))
                 buffer.clear()
-        # 4. commit and record
+        # 4. commit, score and record
         for fsw, output in outputs:
             world.set_commands(fsw.satellite, output.commands)
+        score = None if self.referee is None else self._score(k, t, carried_out, outputs)
         self.recorder.record_truth(k, world.states)
         for fsw, output in outputs:
             self.recorder.record_output(fsw.satellite, output)
+        return score
+
+    def _score(
+        self,
+        k: int,
+        t: float,
+        carried_out: tuple[tuple[Satellite, Manoeuvre, Manoeuvre], ...],
+        outputs: list[tuple[FlightSoftware, FlightSoftwareOutput]],
+    ) -> Score:
+        assert self.referee is not None
+        satellites = self.world.satellites
+        inputs = RefereeInput(
+            k=k,
+            t=t,
+            satellites=satellites,
+            truth=read_only(self.world.states),  # a snapshot: the world's view moves on
+            executed=carried_out,
+            outputs=MappingProxyType({fsw.satellite: output for fsw, output in outputs}),
+        )
+        score = self.referee.score(inputs)
+        last = self.done
+        return Score(
+            rewards={sat: float(score.rewards.get(sat, 0.0)) for sat in satellites},
+            terminations={sat: bool(score.terminations.get(sat, False)) for sat in satellites},
+            truncations={sat: last or bool(score.truncations.get(sat, False)) for sat in satellites},
+        )
+
+    def commit(self, satellite: Satellite, commands: Sequence[Manoeuvre]) -> None:
+        """Hand ``satellite``'s full pending command list to the world between ticks, as phase 4 does (same rules,
+        ``ValueError``): for a decision taken at the current tick after it, e.g. an action from the RL adapter. Read
+        every decision of the tick before committing any, to keep results independent of order."""
+        self.world.set_commands(satellite, commands)
 
     def run(self) -> MissionLog:
         """Step to the last tick; the mission log."""
